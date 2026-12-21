@@ -1,3 +1,4 @@
+use super::config::in_docker;
 use super::*;
 use std::{
     env,
@@ -7,7 +8,7 @@ use std::{
 const INSTALLER_URL: &str =
     "https://raw.githubusercontent.com/YuanzAAi/overleaf-skills/main/install.py";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SkillAgent {
     Codex,
@@ -39,20 +40,21 @@ impl SkillAgent {
                 return Err(io::Error::other("客户端目录指向了其他位置"));
             }
         }
-        if env::var("OVERLEAF_SWITCHER_DEPLOYMENT").as_deref() == Ok("docker") && !path.is_dir() {
+        if in_docker() && !path.is_dir() {
             return Err(io::Error::other("未挂载宿主机目录"));
         }
         Ok(path)
     }
 
-    fn detected(self, skills: &Path) -> bool {
+    fn detected(self, skills: &Path, state: &ApiState) -> bool {
         if self == Self::Codex && skills.join(".system/.codex-system-skills.marker").is_file() {
             return true;
         }
         // Compose 可能创建空挂载目录，不能据此判定宿主机已安装客户端。
-        if env::var("OVERLEAF_SWITCHER_DEPLOYMENT").as_deref() == Ok("docker") {
-            if env::var("OVERLEAF_SKILL_CLIENTS")
-                .is_ok_and(|clients| clients.split(',').any(|name| name.trim() == self.name()))
+        if in_docker() {
+            if state.docker_uninstalled_skills.contains(&self)
+                || env::var("OVERLEAF_SKILL_CLIENTS")
+                    .is_ok_and(|clients| clients.split(',').any(|name| name.trim() == self.name()))
             {
                 return true;
             }
@@ -116,9 +118,12 @@ impl SkillAgent {
         Err(io::Error::other("无法确认共享脚本的来源"))
     }
 
-    fn location(self) -> io::Result<(PathBuf, Self)> {
+    fn location(self, state: &ApiState) -> io::Result<(PathBuf, Self)> {
         let path = self.skill_path()?;
-        if !path.parent().is_some_and(|skills| self.detected(skills)) {
+        if !path
+            .parent()
+            .is_some_and(|skills| self.detected(skills, state))
+        {
             return Err(io::Error::new(io::ErrorKind::NotFound, "未检测到客户端"));
         }
         let owner = self.scripts_owner(&path)?;
@@ -157,11 +162,11 @@ fn is_installed(path: &Path) -> bool {
     path.join("SKILL.md").is_file() && path.join("scripts/overleaf_skill.py").is_file()
 }
 
-pub fn installations() -> Vec<SkillInstallation> {
+pub(super) fn installations(state: &ApiState) -> Vec<SkillInstallation> {
     SkillAgent::ALL
         .into_iter()
         .filter_map(|agent| {
-            let (path, _) = agent.location().ok()?;
+            let (path, _) = agent.location(state).ok()?;
             Some(SkillInstallation {
                 agent,
                 installed: is_installed(&path),
@@ -212,7 +217,7 @@ pub(super) fn manage_response(state: &mut ApiState, body: &str) -> ApiResponse {
         SkillAction::Update => "更新 Overleaf skills",
         SkillAction::Uninstall => "卸载 Overleaf skills",
     };
-    let owner = match request.agent.location() {
+    let owner = match request.agent.location(state) {
         Ok((_, owner)) => owner,
         Err(error) => return json_response(409, &ApiErrorBody { error: error.to_string() }),
     };
@@ -226,9 +231,17 @@ pub(super) fn manage_response(state: &mut ApiState, body: &str) -> ApiResponse {
     }
     let id = task_id.clone();
     let job = ApiBackgroundJob::new("skills-manage", move |shared| {
-        let result = run_installer(&shared, &id, request.agent, request.action);
+        let result = run_installer(&shared, &id, request.agent, request.action, owner);
         let cancelled = browser_task_cancel_requested(&shared, &id);
         if let Ok(mut state) = shared.lock() {
+            // 卸载唯一的 skill 后挂载目录为空，仍允许在当前容器中重新安装。
+            if result.is_ok() && in_docker() {
+                if matches!(request.action, SkillAction::Uninstall) {
+                    state.docker_uninstalled_skills.insert(request.agent);
+                } else {
+                    state.docker_uninstalled_skills.remove(&request.agent);
+                }
+            }
             if cancelled {
                 let _ = cancel_task_with_registration_release(&mut state, &id, "skills 操作已取消");
                 return;
@@ -259,8 +272,15 @@ fn run_installer(
     task_id: &str,
     agent: SkillAgent,
     action: SkillAction,
+    locked_owner: SkillAgent,
 ) -> Result<String, String> {
-    let (path, owner) = agent.location().map_err(|error| error.to_string())?;
+    let (path, owner) = {
+        let state = shared.lock().map_err(|_| "无法读取客户端状态")?;
+        agent.location(&state).map_err(|error| error.to_string())?
+    };
+    if owner != locked_owner {
+        return Err("共享脚本目录已更改，请重试".into());
+    }
     if matches!(action, SkillAction::Install) && is_installed(&path) {
         return Ok("skills 已安装".into());
     }
@@ -509,7 +529,7 @@ fn sync_account(state: &ApiState, alias: &str) -> serde_json::Value {
     let mut items = Vec::new();
     match result {
         Ok((session, token)) => {
-            for install in installations().into_iter().filter(|item| item.installed) {
+            for install in installations(state).into_iter().filter(|item| item.installed) {
                 let directory =
                     match env::var_os("OVERLEAF_SKILL_STATE_DIR").filter(|value| !value.is_empty()) {
                         Some(path) => user_path(PathBuf::from(path)),

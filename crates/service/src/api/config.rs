@@ -186,16 +186,16 @@ pub struct TaskLockPolicySpec {
     pub release_on_clear_terminal: bool,
 }
 
+pub(super) fn in_docker() -> bool {
+    env::var("OVERLEAF_SWITCHER_DEPLOYMENT").as_deref() == Ok("docker")
+}
+
 pub(super) fn config_body(state: &ApiState) -> ServiceConfigBody {
     let bridge_client_count = extension_bridge_client_count(state);
     ServiceConfigBody {
-        skills: super::skills::installations(),
+        skills: super::skills::installations(state),
         app_version: env!("CARGO_PKG_VERSION"),
-        deployment: if env::var("OVERLEAF_SWITCHER_DEPLOYMENT").as_deref() == Ok("docker") {
-            "docker"
-        } else {
-            "native"
-        },
+        deployment: if in_docker() { "docker" } else { "native" },
         browser_viewer_port: env::var("OVERLEAF_SWITCHER_BROWSER_VIEWER_PORT")
             .ok()
             .and_then(|value| value.parse::<u16>().ok())
