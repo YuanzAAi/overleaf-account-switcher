@@ -1,5 +1,5 @@
 import { endpoints, state } from "./state.js";
-import { escapeHtml, escapeAttr } from "./format.js";
+import { agentNames, escapeHtml, escapeAttr } from "./format.js";
 import { iconSvg } from "./icons.js";
 import { fetchJson } from "./http.js";
 import { postJson, updateTasks } from "./sync.js";
@@ -8,7 +8,6 @@ import { reportUiOperationFailure, reportUiOperationSuccess, showConfirmDialog, 
 import { renderConfig, renderOnboarding } from "./settings.js";
 
 const pending = new Set();
-export const agentNames = { codex: "Codex", claude: "Claude Code", antigravity: "Antigravity" };
 const SYNC_SKILLS_STORAGE_KEY = "overleaf-switcher.sync-skills-on-switch";
 
 export function renderSkills(config = state.config) {

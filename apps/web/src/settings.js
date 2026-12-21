@@ -14,7 +14,7 @@ import {
   endpoints,
   state,
 } from "./state.js";
-import { escapeAttr, escapeHtml, statusText, writeClipboard } from "./format.js";
+import { agentNames, escapeAttr, escapeHtml, statusText, writeClipboard } from "./format.js";
 
 import { fetchJson } from "./http.js";
 import { checkServiceHealth, detectCurrentBrowserAccount, postJson, refresh } from "./sync.js";
@@ -39,7 +39,7 @@ import {
   tempProfilePreviewSupported,
 } from "./capabilities.js";
 import { desktopBridgeStatus, taskBrowserUrl } from "./bridge.js";
-import { agentNames, renderSkills } from "./skills.js";
+import { renderSkills } from "./skills.js";
 import { applyRuntimeLogCollapsed, nonNegativeCount } from "./tasks/list.js";
 
 export function extensionBridgeStatus(config = state.config) {

@@ -9,7 +9,7 @@ import {
   showConfirmDialog,
   showToast,
 } from "../feedback.js";
-import { escapeAttr, escapeHtml, statusText, writeClipboard } from "../format.js";
+import { escapeAttr, escapeHtml, formatSkillsSync, statusText, writeClipboard } from "../format.js";
 import {
   MINIMUM_NEW_PASSWORD_LENGTH,
   RUNTIME_LOG_COLLAPSED_KEY,
@@ -699,7 +699,7 @@ export function accountActionOutcome(action, report, requestedCount, requestedAl
     const migratedCount = reportCount(report && report.project_migration, ["migrated_count"]);
     const sync = report?.skills_sync;
     const syncFailed = Number(sync?.failed_count || 0) > 0;
-    const syncDetail = (sync?.items || []).map((item) => item.message).filter(Boolean).join("；");
+    const syncDetail = formatSkillsSync(sync?.items);
     return {
       shortMessage: syncFailed ? "换号完成，skills 未完全同步" : "换号执行完成",
       titleSuffix: "完成",

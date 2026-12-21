@@ -54,6 +54,19 @@ export function safeDownloadName(value) {
   );
 }
 
+export const agentNames = { codex: "Codex", claude: "Claude Code", antigravity: "Antigravity" };
+
+export function formatSkillsSync(items) {
+  const synced = [];
+  const messages = [];
+  for (const { agent, success, message } of items || []) {
+    if (success && agent) synced.push(agentNames[agent] || agent);
+    else if (message) messages.push(message);
+  }
+  if (synced.length) messages.unshift(`${synced.join("、")} skills 账号已同步`);
+  return messages.join("；");
+}
+
 export function gitTokenStatus(account) {
   return secretStatus(account.git_token);
 }

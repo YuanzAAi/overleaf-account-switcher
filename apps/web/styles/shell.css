@@ -639,6 +639,7 @@ body.sidebar-collapsed {
 .toast-copy > span {
   font: 12px/1.45 var(--mono);
   color: var(--muted);
+  text-wrap: balance;
 }
 .toast-close.icon-btn {
   min-height: 22px;
