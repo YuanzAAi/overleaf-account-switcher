@@ -37,7 +37,7 @@ Those benefits still matter. But writing now extends beyond the browser: an agen
 
 Although Overleaf has AI features of its own, repeatedly uploading material, moving context, and synchronizing edits is still a chore when your references, data, and tools live locally. Large projects can also hit the Free plan's compile timeout. Moving to another account with suitable entitlements means dealing with project migration, collaboration access, and agent credentials all over again.
 
-An agent can handle much of a LaTeX writing workflow, but going all-in on agents is still some way from how we actually work, especially on research papers: eventually, a person needs to take over and revise. Overleaf still makes it easy to **tweak the text by hand, compile, and see the resulting PDF right away**. What we need is a bridge between agent-written drafts and hands-on editing. Connecting Overleaf to modern tools and addressing its friction points can make it that bridge. Make Overleaf great again. **Overleaf Account Switcher is a local-first workspace for Overleaf accounts and projects.** Its companion [overleaf-skills](https://github.com/YuanzAAi/overleaf-skills) lets Codex and Claude Code use local material, edit Overleaf projects, compile in the cloud, and retrieve the PDF. When you need another account, project migration, the browser session, and skills credentials move together. Keep cloud collaboration and let your agent take part, without moving everything by hand.
+An agent can handle much of a LaTeX writing workflow, but going all-in on agents is still some way from how we actually work, especially on research papers: eventually, a person needs to take over and revise. Overleaf still makes it easy to **tweak the text by hand, compile, and see the resulting PDF right away**. What we need is a bridge between agent-written drafts and hands-on editing. Connecting Overleaf to modern tools and addressing its friction points can make it that bridge. Make Overleaf great again. **Overleaf Account Switcher is a local-first workspace for Overleaf accounts and projects.** Its companion [overleaf-skills](https://github.com/YuanzAAi/overleaf-skills) lets Codex, Claude Code, and Antigravity use local material, edit Overleaf projects, compile in the cloud, and retrieve the PDF. When you need another account, project migration, the browser session, and skills credentials move together. Keep cloud collaboration and let your agent take part, without moving everything by hand.
 
 <a id="features"></a>
 
@@ -49,7 +49,7 @@ An agent can handle much of a LaTeX writing workflow, but going all-in on agents
 | Sessions and credentials | HTTP-first Cookie recovery, Git token status and generation, and remote password changes, with browser fallback when needed; local password updates and credential copying and status checks. |
 | Browser account switching | Switch within the current Chrome profile, verify the target identity, refresh subscription information, and optionally migrate projects and synchronize skills credentials. |
 | Project management | Independent per-account project windows with search and refresh, copy, rename, ZIP download, PDF compilation and download, archive, and trash controls; choose projects before switching while preserving their order and verifying target access. |
-| Overleaf Skills | Install, update, and uninstall Codex / Claude Code skills and synchronize the current account's credentials so agents can edit projects, inspect Git history, compile in the cloud, and download PDFs, source, and logs. |
+| Overleaf Skills | Install, update, and uninstall Codex / Claude Code / Antigravity skills and synchronize the current account's credentials so agents can edit projects, inspect Git history, compile in the cloud, and download PDFs, source, and logs. |
 | Registration and subscriptions | 7-day and 21-day trial options, concurrent new-account registration, per-account inputs and optional one-card-per-account selection, reCAPTCHA and email verification, address and payment forms, existing-account eligibility checks, plan changes, trial extensions, and cancellation of renewal. |
 | Cards and addresses | Bulk card imports, BIN filters, new / used / failed statuses, card-selection policies, selected exports and deletion, plus address retrieval, selection, and copying. |
 | Tasks and runtime | Concurrent queues, account locks, user-input waits, cancellation and retries, live logs, proxy settings, application updates, browser profiles, and temporary-file cleanup. |
@@ -152,7 +152,7 @@ If macOS cannot verify the developer on first launch, confirm the download sourc
 
 - **Windows:** Windows 10 / 11 x64, Google Chrome, and [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 - **macOS:** Google Chrome, normally installed in `/Applications`.
-- **Skills integration:** assumes you already use Codex or Claude Code; Python 3.10+ and Git must be available on `PATH`.
+- **Skills integration:** assumes you already use Codex, Claude Code, or Antigravity; Python 3.10+ and Git must be available on `PATH`.
 
 Prebuilt packages do not need Rust, Node.js, or a local TeX installation. Use current stable Chrome. Login and registration create separate temporary profiles automatically; there is no extra "temporary Chrome" executable to locate.
 
@@ -184,7 +184,7 @@ Check for a new release under **Settings → Application updates**. On desktop, 
 
 ## Overleaf Skills
 
-[overleaf-skills](https://github.com/YuanzAAi/overleaf-skills) also works independently. Codex and Claude Code share a Python CLI, with skills entry points adapted to each agent's format. No additional MCP service or pip dependencies are required.
+[overleaf-skills](https://github.com/YuanzAAi/overleaf-skills) also works independently. Codex, Claude Code, and Antigravity share a Python CLI, with native skill entry points for each agent. No additional MCP service or pip dependencies are required.
 
 <p align="center">
   <img src="docs/images/skills.png" alt="Skills installation and account synchronization for Codex and Claude Code" width="1000">
@@ -219,7 +219,7 @@ Open `http://127.0.0.1:8765/` in the host's Chrome to use the same workspace as 
 
 Login and registration tasks use a separate browser inside the container. When reCAPTCHA is required, choose **Open task browser** in the task's waiting area or Settings to complete it. Continue everyday account operations in the Web UI.
 
-Compose mounts the host's Codex / Claude Code skills and account-state directories. Agents still run on the host. For custom locations, set `CODEX_HOME` or `CLAUDE_CONFIG_DIR` before starting; the host needs Python and Git, and Docker needs read/write access to those directories.
+Compose mounts each agent's native skills and account-state directories on the host. For installed clients with empty skills directories, set `OVERLEAF_SKILL_CLIENTS=antigravity` in `.env` (use commas for multiple clients: `codex,claude,antigravity`). The host needs Python and Git, and Docker needs read/write access to those directories. For existing deployments, update `docker/compose.yml` too.
 
 <details>
 <summary>Data, ports, and source builds</summary>
@@ -256,8 +256,9 @@ Usually not for standard installations. Windows checks Chrome under the current 
 | Custom data / temporary paths | `OVERLEAF_SWITCHER_DATA_DIR` / `OVERLEAF_SWITCHER_TMP_DIR` |
 | Chrome executable | `OVERLEAF_SWITCHER_CHROME_PATH`; on macOS, point to `.app/Contents/MacOS/Google Chrome` |
 | Chrome profile root | `OVERLEAF_SWITCHER_CHROME_USER_DATA_DIR`, the directory containing `Local State` |
-| Codex skills | `~/.codex/skills/overleaf-skills`; respects `CODEX_HOME` |
-| Claude Code skills | `~/.claude/skills/overleaf-skills`; respects `CLAUDE_CONFIG_DIR` |
+| Codex skills | `~/.codex/skills/overleaf-skills` |
+| Claude Code skills | `~/.claude/skills/overleaf-skills` |
+| Antigravity skills | `~/.gemini/config/skills/overleaf-skills` |
 | Skills state / cache | `<agent-home>/overleaf-skills/state.json` / `cache` |
 
 Set environment variables before launching the app. The skills installer invokes `python` on Windows and `python3` on macOS. When launching from Finder, make sure those commands are available to the application.

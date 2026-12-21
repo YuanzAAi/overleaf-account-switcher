@@ -12,35 +12,130 @@ const INSTALLER_URL: &str =
 pub enum SkillAgent {
     Codex,
     Claude,
+    Antigravity,
 }
 
 impl SkillAgent {
+    const ALL: [Self; 3] = [Self::Codex, Self::Claude, Self::Antigravity];
+
     fn name(self) -> &'static str {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::Antigravity => "antigravity",
         }
     }
 
-    fn home(self) -> io::Result<PathBuf> {
-        let variable = match self {
-            Self::Codex => "CODEX_HOME",
-            Self::Claude => "CLAUDE_CONFIG_DIR",
+    fn directory(self, name: &str) -> io::Result<PathBuf> {
+        let root = match self {
+            Self::Codex => ".codex",
+            Self::Claude => ".claude",
+            Self::Antigravity => ".gemini/config",
         };
-        if let Some(home) = env::var_os(variable).filter(|value| !value.is_empty()) {
-            return user_path(PathBuf::from(home));
+        let mut path = user_home()?;
+        for part in Path::new(root).iter().chain(Path::new(name)) {
+            path.push(part);
+            if path.is_symlink() {
+                return Err(io::Error::other("客户端目录指向了其他位置"));
+            }
         }
-        let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "未找到用户目录"))?;
-        Ok(PathBuf::from(home).join(format!(".{}", self.name())))
+        if env::var("OVERLEAF_SWITCHER_DEPLOYMENT").as_deref() == Ok("docker") && !path.is_dir() {
+            return Err(io::Error::other("未挂载宿主机目录"));
+        }
+        Ok(path)
     }
+
+    fn detected(self, skills: &Path) -> bool {
+        if self == Self::Codex && skills.join(".system/.codex-system-skills.marker").is_file() {
+            return true;
+        }
+        // Compose 可能创建空挂载目录，不能据此判定宿主机已安装客户端。
+        if env::var("OVERLEAF_SWITCHER_DEPLOYMENT").as_deref() == Ok("docker") {
+            if env::var("OVERLEAF_SKILL_CLIENTS")
+                .is_ok_and(|clients| clients.split(',').any(|name| name.trim() == self.name()))
+            {
+                return true;
+            }
+            return fs::read_dir(skills).is_ok_and(|entries| {
+                entries.flatten().any(|entry| {
+                    let path = entry.path();
+                    !path.is_symlink() && path.join("SKILL.md").is_file()
+                })
+            });
+        }
+        let Some(home) = skills.parent() else {
+            return false;
+        };
+        match self {
+            Self::Codex => {
+                home.join("config.toml").is_file()
+                    || home.join("version.json").is_file()
+                    || home.join("sessions").is_dir()
+            }
+            Self::Claude => {
+                home.join("settings.json").is_file()
+                    || home.join("settings.local.json").is_file()
+                    || home.join("projects").is_dir()
+                    || home.with_extension("json").is_file()
+            }
+            Self::Antigravity => {
+                home.join("config.json").is_file()
+                    || home.join("projects").is_dir()
+                    || home.with_file_name("antigravity-cli/settings.json").is_file()
+            }
+        }
+    }
+
+    fn skill_path(self) -> io::Result<PathBuf> {
+        let path = self.directory("skills")?.join("overleaf-skills");
+        if path.is_symlink()
+            || ["SKILL.md", "install.py", "scripts/overleaf_skill.py"]
+                .iter()
+                .any(|file| path.join(file).is_symlink())
+        {
+            return Err(io::Error::other("技能目录或文件指向了其他位置"));
+        }
+        Ok(path)
+    }
+
+    fn scripts_owner(self, path: &Path) -> io::Result<Self> {
+        let scripts = path.join("scripts");
+        if !scripts.is_symlink() {
+            return Ok(self);
+        }
+        // 仅允许共享另一客户端原生目录下的脚本，账号状态仍归当前客户端。
+        let source = scripts.canonicalize()?;
+        for other in Self::ALL.into_iter().filter(|&other| other != self) {
+            if let Ok(other_path) = other.skill_path() {
+                let candidate = other_path.join("scripts");
+                if !candidate.is_symlink() && candidate.canonicalize().is_ok_and(|p| p == source) {
+                    return Ok(other);
+                }
+            }
+        }
+        Err(io::Error::other("无法确认共享脚本的来源"))
+    }
+
+    fn location(self) -> io::Result<(PathBuf, Self)> {
+        let path = self.skill_path()?;
+        if !path.parent().is_some_and(|skills| self.detected(skills)) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "未检测到客户端"));
+        }
+        let owner = self.scripts_owner(&path)?;
+        Ok((path, owner))
+    }
+}
+
+fn user_home() -> io::Result<PathBuf> {
+    env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "未找到用户目录"))
 }
 
 fn user_path(path: PathBuf) -> io::Result<PathBuf> {
     let path = if let Ok(tail) = path.strip_prefix("~") {
-        let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "未找到用户目录"))?;
-        PathBuf::from(home).join(tail)
+        user_home()?.join(tail)
     } else {
         path
     };
@@ -58,22 +153,20 @@ pub struct SkillInstallation {
     pub installed: bool,
 }
 
+fn is_installed(path: &Path) -> bool {
+    path.join("SKILL.md").is_file() && path.join("scripts/overleaf_skill.py").is_file()
+}
+
 pub fn installations() -> Vec<SkillInstallation> {
-    [SkillAgent::Codex, SkillAgent::Claude]
+    SkillAgent::ALL
         .into_iter()
-        .map(|agent| {
-            let path = agent
-                .home()
-                .ok()
-                .map(|home| home.join("skills/overleaf-skills"));
-            let installed = path.as_ref().is_some_and(|path| {
-                path.join("SKILL.md").is_file() && path.join("scripts/overleaf_skill.py").is_file()
-            });
-            SkillInstallation {
+        .filter_map(|agent| {
+            let (path, _) = agent.location().ok()?;
+            Some(SkillInstallation {
                 agent,
-                path,
-                installed,
-            }
+                installed: is_installed(&path),
+                path: Some(path),
+            })
         })
         .collect()
 }
@@ -119,11 +212,15 @@ pub(super) fn manage_response(state: &mut ApiState, body: &str) -> ApiResponse {
         SkillAction::Update => "更新 Overleaf skills",
         SkillAction::Uninstall => "卸载 Overleaf skills",
     };
+    let owner = match request.agent.location() {
+        Ok((_, owner)) => owner,
+        Err(error) => return json_response(409, &ApiErrorBody { error: error.to_string() }),
+    };
     if let Err(response) = start_alias_batch_task(
         state,
         Some(&task_id),
         title,
-        &[format!("skills:{}", request.agent.name())],
+        &[format!("skills:{}", owner.name())],
     ) {
         return response;
     }
@@ -163,13 +260,21 @@ fn run_installer(
     agent: SkillAgent,
     action: SkillAction,
 ) -> Result<String, String> {
-    let home = agent.home().map_err(|error| error.to_string())?;
-    if matches!(action, SkillAction::Install)
-        && home.join("skills/overleaf-skills/SKILL.md").is_file()
-    {
+    let (path, owner) = agent.location().map_err(|error| error.to_string())?;
+    if matches!(action, SkillAction::Install) && is_installed(&path) {
         return Ok("skills 已安装".into());
     }
-    let local = home.join("skills/overleaf-skills/install.py");
+    if matches!(action, SkillAction::Uninstall) && agent == owner {
+        for other in SkillAgent::ALL.into_iter().filter(|&other| other != agent) {
+            if other.skill_path().is_ok_and(|dir| {
+                dir.join("SKILL.md").is_file()
+                    && other.scripts_owner(&dir).is_ok_and(|source| source == agent)
+            }) {
+                return Err(format!("{} 仍在使用这些脚本，无法卸载", other.name()));
+            }
+        }
+    }
+    let local = path.join("install.py");
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let installer = if matches!(action, SkillAction::Uninstall) && local.is_file() {
         local
@@ -213,7 +318,12 @@ fn run_installer(
         path
     };
     let mut command = Command::new(if cfg!(windows) { "python" } else { "python3" });
-    command.arg(installer).args(["--agent", agent.name()]);
+    command
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env("PYTHONUTF8", "1")
+        .arg(installer)
+        .args(["--agent", agent.name()]);
     match action {
         SkillAction::Update => {
             command.arg("--update");
@@ -271,17 +381,26 @@ fn run_installer(
         }
         thread::sleep(Duration::from_millis(100));
     };
-    if let Some(handle) = stdout_reader {
-        let _ = handle.join();
-    }
+    let stdout = stdout_reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
     let stderr = stderr_reader
         .and_then(|handle| handle.join().ok())
         .unwrap_or_default();
     if !status.success() {
         return Err(String::from_utf8_lossy(&stderr).trim().to_string());
     }
+    let expected = !matches!(action, SkillAction::Uninstall);
+    if is_installed(&path) != expected {
+        return Err("请检查 skills 安装目录，文件状态与操作结果不符".into());
+    }
     Ok(match action {
         SkillAction::Install => "skills 已就绪",
+        SkillAction::Update
+            if String::from_utf8_lossy(&stdout).trim() == "Overleaf skill is up to date." =>
+        {
+            "skills 已是最新版本"
+        }
         SkillAction::Update => "skills 已更新",
         SkillAction::Uninstall => "skills 已卸载，账号状态和缓存已保留",
     }
@@ -391,11 +510,13 @@ fn sync_account(state: &ApiState, alias: &str) -> serde_json::Value {
     match result {
         Ok((session, token)) => {
             for install in installations().into_iter().filter(|item| item.installed) {
-                let saved = install.agent.home().and_then(|home| {
-                    let directory = env::var_os("OVERLEAF_SKILL_STATE_DIR").filter(|value| !value.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join("overleaf-skills"));
-                    let directory = user_path(directory)?;
-                    write_state(&directory.join("state.json"), &session, &token)
-                });
+                let directory =
+                    match env::var_os("OVERLEAF_SKILL_STATE_DIR").filter(|value| !value.is_empty()) {
+                        Some(path) => user_path(PathBuf::from(path)),
+                        None => install.agent.directory("overleaf-skills"),
+                    };
+                let saved = directory
+                    .and_then(|dir| write_state(&dir.join("state.json"), &session, &token));
                 let message = match &saved {
                     Ok(()) => format!("{} skills 账号已同步", install.agent.name()),
                     Err(error) => format!("{} skills 账号未同步：{error}", install.agent.name()),

@@ -7,16 +7,19 @@ services:
     image: ${OVERLEAF_IMAGE:-overleaf-account-switcher:local}
     environment:
       OVERLEAF_SWITCHER_BROWSER_VIEWER_PORT: ${OVERLEAF_BROWSER_PORT:-6080}
+      OVERLEAF_SKILL_CLIENTS: ${OVERLEAF_SKILL_CLIENTS:-}
     ports:
       - "127.0.0.1:${OVERLEAF_WEB_PORT:-8765}:8765"
       - "127.0.0.1:${OVERLEAF_BRIDGE_PORT:-9876}:9876"
       - "127.0.0.1:${OVERLEAF_BROWSER_PORT:-6080}:6080"
     volumes:
       - data:/data
-      - ${CODEX_HOME:-${USERPROFILE:-${HOME}}/.codex}/skills:/home/overleaf/.codex/skills
-      - ${CODEX_HOME:-${USERPROFILE:-${HOME}}/.codex}/overleaf-skills:/home/overleaf/.codex/overleaf-skills
-      - ${CLAUDE_CONFIG_DIR:-${USERPROFILE:-${HOME}}/.claude}/skills:/home/overleaf/.claude/skills
-      - ${CLAUDE_CONFIG_DIR:-${USERPROFILE:-${HOME}}/.claude}/overleaf-skills:/home/overleaf/.claude/overleaf-skills
+      - ${USERPROFILE:-${HOME:?}}/.codex/skills:/home/overleaf/.codex/skills
+      - ${USERPROFILE:-${HOME:?}}/.codex/overleaf-skills:/home/overleaf/.codex/overleaf-skills
+      - ${USERPROFILE:-${HOME:?}}/.claude/skills:/home/overleaf/.claude/skills
+      - ${USERPROFILE:-${HOME:?}}/.claude/overleaf-skills:/home/overleaf/.claude/overleaf-skills
+      - ${USERPROFILE:-${HOME:?}}/.gemini/config/skills:/home/overleaf/.gemini/config/skills
+      - ${USERPROFILE:-${HOME:?}}/.gemini/config/overleaf-skills:/home/overleaf/.gemini/config/overleaf-skills
     secrets:
       - keyring_password
     shm_size: 512mb

@@ -1,5 +1,6 @@
 import { isPlainObject } from "./tasks/results.js";
 import { checkForUpdatesIfDue } from "./updates.js";
+import { renderSkills } from "./skills.js";
 import { fetchJson, fetchOptionalJson, request } from "./http.js";
 import {
   recordClientRuntimeError,
@@ -872,7 +873,12 @@ export function checkServiceHealth() {
       const [health, config] = await Promise.all([
         fetchJson(endpoints.health, 5000), fetchJson(endpoints.config, 5000),
       ]);
+      const skillsChanged = JSON.stringify(config.skills) !== JSON.stringify(state.config?.skills);
       state.config = config;
+      if (skillsChanged) {
+        renderSkills(config);
+        if (!document.getElementById("onboarding-modal").hidden) renderOnboarding(config);
+      }
       renderStatus(health);
       if (health?.status === "ok") checkForUpdatesIfDue();
       return health;

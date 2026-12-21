@@ -8,13 +8,16 @@ import { reportUiOperationFailure, reportUiOperationSuccess, showConfirmDialog, 
 import { renderConfig, renderOnboarding } from "./settings.js";
 
 const pending = new Set();
-const agentNames = { codex: "Codex", claude: "Claude Code" };
+export const agentNames = { codex: "Codex", claude: "Claude Code", antigravity: "Antigravity" };
 const SYNC_SKILLS_STORAGE_KEY = "overleaf-switcher.sync-skills-on-switch";
 
 export function renderSkills(config = state.config) {
   const container = document.getElementById("skills-list");
   if (!container) return;
-  container.innerHTML = (config?.skills || []).map(({ agent, path, installed }) => `
+  const skills = config?.skills || [];
+  container.closest(".settings-card").hidden = !skills.length;
+  document.querySelector(".account-switch-scope").hidden = !skills.some((item) => item.installed);
+  container.innerHTML = skills.map(({ agent, path, installed }) => `
     <div class="skill-row">
       <div class="skill-info"><strong>${escapeHtml(agentNames[agent] || agent)}</strong>
         <span class="pill ${installed ? "ready" : "pending"}">${installed ? "已安装" : "未安装"}</span>
@@ -25,11 +28,12 @@ export function renderSkills(config = state.config) {
           <button class="ui-btn" type="button" data-skill-agent="${escapeAttr(agent)}" data-skill-action="${action}" ${pending.has(agent) || !path ? "disabled" : ""}>${iconSvg(icon)}<span>${label}</span></button>
         `).join("")}
       </div>
-    </div>`).join("") || '<div class="empty">skills 管理暂不可用</div>';
+    </div>`).join("");
 }
 
 export function syncSkillsOnSwitch() {
-  return Boolean(document.getElementById("account-toolbar-sync-skills")?.checked);
+  return Boolean(state.config?.skills?.some((item) => item.installed)
+    && document.getElementById("account-toolbar-sync-skills")?.checked);
 }
 
 export function setupSyncSkillsPreference() {

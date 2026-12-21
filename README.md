@@ -37,7 +37,7 @@
 
 虽然 Overleaf 也有自己的 AI 功能，但当文献、数据和工具都在本地时，来回上传材料、搬运上下文和同步修改，还是很麻烦。Free 计划的编译时限又会让大型项目卡在“编译超时”；想换到另一个有合适权益的账号，项目迁移、协作权限和 agent 凭据也得重新处理。
 
-尽管agent能够很轻易地完成一套latex写作的全流程，但是all in agent离现实还有一定的距离，尤其是一些科研论文的撰写上，最终还是要回到人的手上修改，正是因为如此，overleaf随时 **“可以手动微调改，即时编译，即时看到PDF产物”** 的作用还在，我们真正需要的是一个能在agent撰写和人类接手之间从容转换的工具或桥梁，在overleaf的基础上接入现代的工具流并弥补其大部分不好的地方就足够使其成为这样的工具，让overleaf再次伟大。 **Overleaf Account Switcher 是一个本地优先的 Overleaf 账号与项目工作台。** 通过 [overleaf-skills](https://github.com/YuanzAAi/overleaf-skills)，让 Codex、Claude Code 处理本地材料、编辑 Overleaf 项目、调用云端编译并取回 PDF；需要换号时，把项目迁移、浏览器会话与 skills 凭据一起衔接起来。云端协作继续用，agent 也能直接参与，不必再手动来回搬家。
+尽管agent能够很轻易地完成一套latex写作的全流程，但是all in agent离现实还有一定的距离，尤其是一些科研论文的撰写上，最终还是要回到人的手上修改，正是因为如此，overleaf随时 **“可以手动微调改，即时编译，即时看到PDF产物”** 的作用还在，我们真正需要的是一个能在agent撰写和人类接手之间从容转换的工具或桥梁，在overleaf的基础上接入现代的工具流并弥补其大部分不好的地方就足够使其成为这样的工具，让overleaf再次伟大。 **Overleaf Account Switcher 是一个本地优先的 Overleaf 账号与项目工作台。** 通过 [overleaf-skills](https://github.com/YuanzAAi/overleaf-skills)，让 Codex、Claude Code 和 Antigravity 处理本地材料、编辑 Overleaf 项目、调用云端编译并取回 PDF；需要换号时，把项目迁移、浏览器会话与 skills 凭据一起衔接起来。云端协作继续用，agent 也能直接参与，不必再手动来回搬家。
 
 <a id="features"></a>
 
@@ -49,7 +49,7 @@
 | 登录态与凭据 | Cookie 身份核验与恢复、Git token 状态与生成、远端改密优先使用 HTTP，必要时转入浏览器；支持本地密码更新、凭据复制与状态检查。 |
 | 无感换号 | 在当前 Chrome 档案中切换账号，校验目标身份，刷新订阅信息；按需联动项目迁移与 skills 凭据同步。 |
 | 项目管理 | 按账号独立管理项目，支持搜索与刷新、复制、重命名、ZIP 下载、编译并下载 PDF、归档与回收站；换号前选择迁移项目，保留原有顺序并核验目标访问权限。 |
-| Overleaf Skills | 安装、更新与卸载 Codex / Claude Code skills，同步当前账号凭据，让 agent 读写项目、查看 Git 历史、调用云端编译并下载 PDF / 源码 / 日志。 |
+| Overleaf Skills | 安装、更新与卸载 Codex / Claude Code / Antigravity skills，同步当前账号凭据，让 agent 读写项目、查看 Git 历史、调用云端编译并下载 PDF / 源码 / 日志。 |
 | 注册与订阅 | 7 / 21 天试用选项、新号并发注册、逐号填写与一卡一号、reCAPTCHA 与邮箱验证、地址和支付信息填写、老号试用资格检测、计划切换、额外试用与取消续订。 |
 | 卡片与地址 | 卡片批量导入、BIN 筛选、新卡 / 已用 / 失败状态、选卡策略、选择导出与批量删除，地址获取、选择与复制。 |
 | 任务与运行 | 并发队列、账号任务锁、等待输入、取消与重试、实时日志、代理设置、版本更新、浏览器档案与临时文件清理。 |
@@ -152,7 +152,7 @@ macOS 首次打开若提示无法验证开发者，可在确认下载来源后�
 
 - **Windows：** Windows 10 / 11 x64、Google Chrome、[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
 - **macOS：** Google Chrome，默认安装在 `/Applications`。
-- **skills 联动：** 默认已有 Codex 或 Claude Code；Python 3.10+ 和 Git 可从 `PATH` 找到。
+- **skills 联动：** 默认已有 Codex、Claude Code 或 Antigravity；Python 3.10+ 和 Git 可从 `PATH` 找到。
 
 预编译包不需要 Rust、Node.js 或本地 TeX 环境。请使用当前稳定版 Chrome；登录和注册会自动创建独立临时浏览器档案，无需自己寻找临时 Chrome 的路径。
 
@@ -184,7 +184,7 @@ macOS 首次打开若提示无法验证开发者，可在确认下载来源后�
 
 ## Overleaf Skills
 
-[overleaf-skills](https://github.com/YuanzAAi/overleaf-skills) 也可独立使用。Codex 与 Claude Code 共用 Python CLI，分别使用各自格式的 skills 入口，不需要额外的 MCP 服务或 pip 依赖。
+[overleaf-skills](https://github.com/YuanzAAi/overleaf-skills) 也可独立使用。Codex、Claude Code 与 Antigravity 共用 Python CLI，各自使用原生的 skills 入口，不需要额外的 MCP 服务或 pip 依赖。
 
 <p align="center">
   <img src="docs/images/skills.png" alt="Codex 与 Claude Code 的 skills 安装和账号同步" width="1000">
@@ -219,7 +219,7 @@ docker compose -f docker/compose.yml up -d
 
 登录与注册任务使用容器内的独立浏览器。遇到 reCAPTCHA 时，点击任务等待区或“设置运行”中的**打开任务浏览器**完成验证，日常操作仍在 Web UI 中进行。
 
-Compose 会挂载宿主机 Codex / Claude Code 的 skills 和账号状态目录，agent 继续在宿主机运行。使用自定义目录时，启动前设置 `CODEX_HOME` 或 `CLAUDE_CONFIG_DIR`；宿主机需有 Python 和 Git，Docker 需有这些目录的读写权限。
+Compose 挂载宿主机各客户端的原生 skills 和账号状态目录。若已安装的客户端还没有任何 skills，可在 `.env` 中指定 `OVERLEAF_SKILL_CLIENTS=antigravity`（多个用逗号分隔：`codex,claude,antigravity`）。宿主机需有 Python 和 Git，Docker 需有目录读写权限。旧部署请同步更新 `docker/compose.yml`。
 
 <details>
 <summary>数据、端口与源码构建</summary>
@@ -256,8 +256,9 @@ docker compose -f docker/compose.yml up -d --build
 | 自定义数据 / 临时目录 | `OVERLEAF_SWITCHER_DATA_DIR` / `OVERLEAF_SWITCHER_TMP_DIR` |
 | Chrome 可执行文件 | `OVERLEAF_SWITCHER_CHROME_PATH`；macOS 指向 `.app/Contents/MacOS/Google Chrome` |
 | Chrome 档案根目录 | `OVERLEAF_SWITCHER_CHROME_USER_DATA_DIR`，指包含 `Local State` 的目录 |
-| Codex skills | `~/.codex/skills/overleaf-skills`，遵循 `CODEX_HOME` |
-| Claude Code skills | `~/.claude/skills/overleaf-skills`，遵循 `CLAUDE_CONFIG_DIR` |
+| Codex skills | `~/.codex/skills/overleaf-skills` |
+| Claude Code skills | `~/.claude/skills/overleaf-skills` |
+| Antigravity skills | `~/.gemini/config/skills/overleaf-skills` |
 | skills 状态 / 缓存 | `<agent-home>/overleaf-skills/state.json` / `cache` |
 
 环境变量需在启动程序前设置。skills 安装器在 Windows 调用 `python`，macOS 调用 `python3`；从 Finder 启动时，应确保应用可找到相应命令。

@@ -39,7 +39,7 @@ import {
   tempProfilePreviewSupported,
 } from "./capabilities.js";
 import { desktopBridgeStatus, taskBrowserUrl } from "./bridge.js";
-import { renderSkills } from "./skills.js";
+import { agentNames, renderSkills } from "./skills.js";
 import { applyRuntimeLogCollapsed, nonNegativeCount } from "./tasks/list.js";
 
 export function extensionBridgeStatus(config = state.config) {
@@ -166,7 +166,9 @@ export function onboardingStatusMarkup(config, status = extensionBridgeStatus(co
       value: connected ? "已连接" : "等待连接",
       ok: connected,
     },
-    ...(config?.skills || []).map((item) => ({ label: item.agent === "codex" ? "Codex skills" : "Claude skills", value: item.installed ? "已安装" : "未安装", ok: item.installed })),
+    ...(config?.skills || []).map(({ agent, installed }) => ({
+      label: `${agentNames[agent] || agent} skills`, value: installed ? "已安装" : "未安装", ok: installed,
+    })),
   ];
   return `
     <div class="extension-status-copy">
