@@ -137,6 +137,24 @@ impl SystemKeyringSecretBackend {
     pub fn service_name(&self) -> &str {
         &self.service
     }
+
+    fn with_entry<T>(
+        &self,
+        reference: &SecretReference,
+        operation: &'static str,
+        action: impl FnOnce(&keyring::Entry) -> keyring::Result<T>,
+    ) -> Result<T, SecretBackendError> {
+        validate_secret_reference(self.backend_id(), reference)?;
+        // Windows 凭据并发写入后可能读到旧值，迁移和实际读写需一起串行执行。
+        #[cfg(windows)]
+        let _guard = {
+            static ACCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            ACCESS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let entry = system_keyring_entry(&self.service, reference)
+            .map_err(|error| keyring_operation_error("open", &reference.key, error))?;
+        action(&entry).map_err(|error| keyring_operation_error(operation, &reference.key, error))
+    }
 }
 
 impl SecretBackend for SystemKeyringSecretBackend {
@@ -149,18 +167,18 @@ impl SecretBackend for SystemKeyringSecretBackend {
         reference: &SecretReference,
         value: &str,
     ) -> Result<(), SecretBackendError> {
-        validate_secret_reference(self.backend_id(), reference)?;
-        system_keyring_set_password(&self.service, reference, value)
+        self.with_entry(reference, "write", |entry| entry.set_password(value))
     }
 
     fn read_secret(&self, reference: &SecretReference) -> Result<String, SecretBackendError> {
-        validate_secret_reference(self.backend_id(), reference)?;
-        system_keyring_get_password(&self.service, reference)
+        self.with_entry(reference, "read", keyring::Entry::get_password)
     }
 
     fn delete_secret(&self, reference: &SecretReference) -> Result<(), SecretBackendError> {
-        validate_secret_reference(self.backend_id(), reference)?;
-        system_keyring_delete_password(&self.service, reference)
+        self.with_entry(reference, "delete", |entry| match entry.delete_credential() {
+            Err(keyring::Error::NoEntry) => Ok(()),
+            result => result,
+        })
     }
 }
 
@@ -176,41 +194,6 @@ pub fn validate_secret_reference(
             actual_backend: reference.backend.clone(),
             key: reference.key.clone(),
         })
-    }
-}
-
-fn system_keyring_set_password(
-    service: &str,
-    reference: &SecretReference,
-    value: &str,
-) -> Result<(), SecretBackendError> {
-    let entry = system_keyring_entry(service, reference)
-        .map_err(|error| keyring_operation_error("open", &reference.key, error))?;
-    entry
-        .set_password(value)
-        .map_err(|error| keyring_operation_error("write", &reference.key, error))
-}
-
-fn system_keyring_get_password(
-    service: &str,
-    reference: &SecretReference,
-) -> Result<String, SecretBackendError> {
-    let entry = system_keyring_entry(service, reference)
-        .map_err(|error| keyring_operation_error("open", &reference.key, error))?;
-    entry
-        .get_password()
-        .map_err(|error| keyring_operation_error("read", &reference.key, error))
-}
-
-fn system_keyring_delete_password(
-    service: &str,
-    reference: &SecretReference,
-) -> Result<(), SecretBackendError> {
-    let entry = system_keyring_entry(service, reference)
-        .map_err(|error| keyring_operation_error("open", &reference.key, error))?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(keyring_operation_error("delete", &reference.key, error)),
     }
 }
 
@@ -232,10 +215,6 @@ fn system_keyring_entry(
             .collect();
         let target = format!("ref:{encoded}.{service}");
         let entry = keyring::Entry::new_with_target(&target, service, &reference.key)?;
-        static MIGRATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = MIGRATION_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match entry.get_attributes() {
             Ok(_) => return Ok(entry),
             Err(keyring::Error::NoEntry) => {}
