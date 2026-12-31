@@ -367,4 +367,5 @@ jobs:
           "$app/Contents/MacOS/overleaf-desktop" > "$stage/desktop.log" 2>&1 &
           desktop_pid=$!
           python3 scripts/verify-service.py http://127.0.0.1:8765
+          python3 -c 'import subprocess, sys; subprocess.run([sys.argv[1]], check=True, timeout=10)' "$app/Contents/MacOS/overleaf-desktop"
           kill -0 "$desktop_pid"

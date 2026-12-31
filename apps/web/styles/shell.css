@@ -349,6 +349,9 @@ dialog.modal p + p,
 #telemetry-detail {
   margin-top: 10px;
 }
+#telemetry-title:focus {
+  outline: none;
+}
 #telemetry-error {
   color: var(--red);
 }
