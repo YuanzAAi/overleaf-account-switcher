@@ -81,6 +81,9 @@ jobs:
       - run: npm --prefix apps/desktop ci
       - if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          MOGA_POSTHOG_TOKEN: ${{ secrets.POSTHOG_PROJECT_TOKEN }}
+          MOGA_BUILD_ID: ${{ github.sha }}
         run: ./scripts/package-desktop.ps1
       - name: Verify Windows portable update
         if: runner.os == 'Windows'
@@ -113,6 +116,9 @@ jobs:
             Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $target } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
           }
       - if: runner.os == 'macOS'
+        env:
+          MOGA_POSTHOG_TOKEN: ${{ secrets.POSTHOG_PROJECT_TOKEN }}
+          MOGA_BUILD_ID: ${{ github.sha }}
         run: bash scripts/package-macos.sh '${{ matrix.target }}'
       - name: Verify native credentials (Windows)
         if: runner.os == 'Windows'
@@ -181,6 +187,9 @@ jobs:
         with:
           context: .
           file: docker/Dockerfile
+          # BuildKit 的缓存键不包含 secret 内容，同一提交重新构建时也要读取当前配置。
+          build-args: MOGA_BUILD_ID=${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          secrets: posthog=${{ secrets.POSTHOG_PROJECT_TOKEN }}
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=${{ needs.prepare.outputs.publish == 'true' }}
           labels: ${{ steps.metadata.outputs.labels }}
@@ -286,10 +295,10 @@ jobs:
           prerelease: ${{ contains(needs.prepare.outputs.tag, '-') }}
           fail_on_unmatched_files: true
           body: |
-            Windows: standalone EXE or portable ZIP.
-            macOS: portable ZIP for Apple Silicon (arm64) or Intel (x64).
+            Windows：单文件 EXE 或便携 ZIP。
+            macOS：按芯片选择 Apple Silicon（arm64）或 Intel（x64）便携 ZIP。
 
-            Docker (amd64 / arm64): `${{ needs.docker-manifest.outputs.image }}:${{ needs.prepare.outputs.tag }}`
+            Docker（amd64 / arm64）：`${{ needs.docker-manifest.outputs.image }}:${{ needs.prepare.outputs.tag }}`
           files: |
             release/overleaf-windows-x64.exe
             release/*-portable.zip

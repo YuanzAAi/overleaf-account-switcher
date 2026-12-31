@@ -4,6 +4,7 @@ import {
   showToast,
 } from "./feedback.js";
 import { MINIMUM_NEW_PASSWORD_LENGTH, endpoints, state } from "./state.js";
+import { reportUsage } from "./http.js";
 import { credentialRecoveryTask, postJson, refresh, syncRegistrationTaskStatus, updateTasks } from "./sync.js";
 import {
   isActiveTaskSnapshot,
@@ -501,6 +502,7 @@ export async function startRegistration(event) {
       return;
     }
 
+    reportUsage("registration_submitted", { count: existing ? 1 : concurrency });
     const payload = {
       trial_days: trialDays,
       card_selection_strategy: cardSelectionStrategy,

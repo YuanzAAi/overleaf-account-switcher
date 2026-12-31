@@ -10,6 +10,7 @@ pub mod dashboard;
 pub mod profiles;
 pub mod server;
 pub mod tasks;
+pub(crate) mod telemetry;
 pub mod updates;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +24,10 @@ pub struct ServiceConfig {
 
 impl ServiceConfig {
     pub fn from_environment() -> Self {
+        Self::load().0
+    }
+
+    pub(crate) fn load() -> (Self, Option<telemetry::Choice>) {
         let layout = overleaf_storage::StorageLayout::from_environment();
         let data_dir = layout.data_dir;
         let tmp_dir = layout.tmp_dir;
@@ -39,13 +44,14 @@ impl ServiceConfig {
             .map(PathBuf::from)
             .filter(|path| !path.as_os_str().is_empty());
 
-        Self {
+        let config = Self {
             data_dir,
             tmp_dir,
             workspace_dir,
             default_export_dir_override,
             browser_proxy_policy: runtime_settings.browser_proxy_policy,
-        }
+        };
+        (config, runtime_settings.telemetry)
     }
 
     pub fn storage_layout(&self) -> overleaf_storage::StorageLayout {
@@ -100,6 +106,14 @@ impl ServiceConfig {
         self.browser_proxy_policy = policy;
         Ok(())
     }
+
+    pub(crate) fn set_telemetry(&self, choice: telemetry::Choice) -> io::Result<()> {
+        fs::create_dir_all(&self.data_dir)?;
+        let path = self.runtime_settings_path();
+        let mut settings = load_runtime_settings(&path)?;
+        settings.telemetry = Some(choice);
+        save_runtime_settings(&path, &settings)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +121,8 @@ struct RuntimeSettings {
     default_export_dir: Option<String>,
     #[serde(default)]
     browser_proxy_policy: ChromeProxyPolicy,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    telemetry: Option<telemetry::Choice>,
 }
 
 fn runtime_settings_path_in(data_dir: &Path) -> PathBuf {

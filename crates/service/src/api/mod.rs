@@ -149,6 +149,8 @@ pub const SERVICE_API_ROUTES: &[ServiceApiRouteSpec] = &[
     service_route("/config", &["GET"]),
     service_route("/config/default-export-dir", &["POST"]),
     service_route("/config/browser-proxy", &["POST"]),
+    service_route("/config/telemetry", &["POST"]),
+    service_route("/runtime/usage", &["POST"]),
     service_route("/dashboard", &["GET"]),
     service_route("/accounts", &["GET"]),
     service_route("/accounts/import", &["POST"]),
@@ -402,7 +404,9 @@ struct RegistrationSessionContext {
 
 impl ApiState {
     pub fn from_environment() -> Self {
-        let config = ServiceConfig::from_environment();
+        let (config, choice) = ServiceConfig::load();
+        let mut tasks = TaskStateStore::default();
+        tasks.telemetry = crate::runtime::telemetry::Telemetry::new(choice);
         let local_chrome_browser = default_local_chrome_automation(&config);
         let browser_automation = local_chrome_browser
             .as_ref()
@@ -410,7 +414,7 @@ impl ApiState {
         Self {
             config,
             runtime: DashboardRuntimeState::default(),
-            tasks: TaskStateStore::default(),
+            tasks,
             docker_uninstalled_skills: BTreeSet::new(),
             update_prepared: false,
             reconciled_by_maintenance_loop: false,
@@ -1225,6 +1229,8 @@ pub fn handle_api_request_with_body_mut(
         ("POST", "/accounts/export/json") => export_accounts_json_response(state, body),
         ("POST", "/config/default-export-dir") => update_default_export_dir_response(state, body),
         ("POST", "/config/browser-proxy") => update_browser_proxy_response(state, body),
+        ("POST", "/config/telemetry") => config::update_telemetry(state, body),
+        ("POST", "/runtime/usage") => config::record_usage(state, body),
         ("POST", "/accounts/credentials") => add_credentials_response(state, body, now_unix),
         ("POST", "/accounts/register") => register_account_response(state, body, now_unix),
         ("POST", "/accounts/credentials/refresh") => {

@@ -15,8 +15,10 @@ COPY apps ./apps
 COPY --from=web /web/dist ./apps/web/dist
 ENV CARGO_PROFILE_RELEASE_DEBUG=0
 ARG TARGETARCH
+ARG MOGA_BUILD_ID
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,id=overleaf-target-${TARGETARCH},target=/src/target \
+    --mount=type=secret,id=posthog,env=MOGA_POSTHOG_TOKEN \
     cargo build --locked --release -p overleaf-service --bin overleaf-service-api && \
     cp target/release/overleaf-service-api /usr/local/bin/
 

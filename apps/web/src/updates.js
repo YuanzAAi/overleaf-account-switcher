@@ -1,5 +1,5 @@
 import { endpoints, state } from "./state.js";
-import { fetchJson } from "./http.js";
+import { fetchJson, reportUsage } from "./http.js";
 import { reportUiOperationFailure, showConfirmDialog, showToast } from "./feedback.js";
 import { writeClipboard } from "./format.js";
 
@@ -36,16 +36,19 @@ export function checkForUpdatesIfDue() {
 export async function checkForUpdates({ silent = false } = {}) {
   const button = document.getElementById("check-updates");
   if (button.disabled) return;
+  const report = state.config?.telemetry === "enabled";
   button.disabled = true;
   document.getElementById("install-update").disabled = true;
   updateStatus("正在检查更新");
   try {
     release = await fetchJson(endpoints.updates, 25000);
+    if (report) reportUsage("update_checked", { manual: !silent, available: Boolean(release.available) });
     nextCheckAt = Date.now() + (release.latest_version ? 6 * 60 * 60 * 1000 : 5 * 60 * 1000);
     updateStatus(!release.latest_version ? "暂无公开稳定版本"
       : release.available ? `发现新版本 v${release.latest_version}` : "当前已是最新版本");
     renderUpdateActions();
   } catch (error) {
+    if (report) reportUsage("update_checked", { manual: !silent, available: null });
     nextCheckAt = Date.now() + 5 * 60 * 1000;
     updateStatus(release?.available ? `发现新版本 v${release.latest_version}；本次检查未完成` : "检查未完成，将自动重试");
     if (!silent) reportUiOperationFailure({ scope: "检查应用更新", route: endpoints.updates, error, title: "检查更新失败" });

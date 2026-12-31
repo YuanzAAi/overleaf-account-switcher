@@ -194,7 +194,9 @@ macOS 首次打开若提示无法验证开发者，可在确认下载来源后�
 
 > 用 overleaf-skills 列出我的 Overleaf 项目。先读论文的 main.tex，再结合本地实验结果修改结果章节；给我确认后，提交到 Overleaf，编译并把 PDF 下载回来。
 
-Cookie 用于读取、编译与下载；编辑和历史操作使用 Git，需要相应的 [Overleaf Git 集成权限](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization/git-integration)，有 git token 即可。账号同步需要 Cookie 与 Git token，缺少时会提示并保留原 skills 状态。
+也可以说「把讨论部分的修改作为修订提交」，在 Overleaf 中逐条接受或拒绝。
+
+Cookie 用于读取、修订、编译与下载；直接提交文件和查看历史需要 [Overleaf Git 集成权限](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization/git-integration) 和 Git token。账号同步需要 Cookie 与 Git token，缺少时会提示并保留原 skills 状态。
 
 同步对后续命令生效。项目复制后 ID 会变化，让 agent 重新列出项目并确认目标即可。
 
@@ -270,6 +272,10 @@ docker compose -f docker/compose.yml up -d --build
 ### 项目迁移会保留哪些内容？
 
 自有项目复制到目标账号；共享项目按权限尝试重新加入，必要时采用复制策略。副本的 ID 会变化，历史、评论和协作关系不一定原样保留，部分迁移路径会启用链接共享或发送邀请。重要项目请先备份，迁移后检查目标内容和权限。
+
+### 如何关闭产品遥测？
+
+首次启动时选择是否开启，之后可在「设置运行 → 产品遥测」随时关闭。开启后，第三方统计服务会收到随机安装标识、系统和应用版本、功能使用情况、任务结果、耗时及错误类别，不含账号信息、凭据、项目内容、路径或原始日志。独立的 Overleaf Skills 不发送遥测数据。
 
 ### 账号和凭据保存在哪里？
 

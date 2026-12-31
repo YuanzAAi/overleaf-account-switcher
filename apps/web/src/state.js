@@ -1,6 +1,8 @@
 export const endpoints = {
   health: "/health",
   config: "/config",
+  telemetry: "/config/telemetry",
+  usage: "/runtime/usage",
   skills: "/runtime/skills",
   updates: "/runtime/updates",
   updateDefaultExportDir: "/config/default-export-dir",

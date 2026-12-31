@@ -194,7 +194,9 @@ After installation and account synchronization, ask your agent:
 
 > Use overleaf-skills to list my Overleaf projects. Read the paper's main.tex, then update the results section using my local experiment outputs. Show me the changes for approval, push them to Overleaf, compile, and download the PDF.
 
-Cookies support reads, compilation, and downloads. Edits and history use Git with the relevant [Overleaf Git integration entitlement](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization/git-integration) and a Git token. Account synchronization requires both a Cookie and a Git token; if either is missing, the application reports it and preserves the previous skills state.
+You can also ask, “Suggest edits to the discussion as tracked changes.” Accept or reject each change in Overleaf.
+
+Cookies support reading, tracked changes, compilation, and downloads. Committing files and viewing history require [Overleaf Git integration](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization/git-integration) and a Git token. Account synchronization requires both a Cookie and a Git token; if either is missing, the application reports it and preserves the previous skills state.
 
 Synchronization applies to subsequent commands. Copies have new project IDs, so ask the agent to list projects again and confirm its target.
 
@@ -270,6 +272,10 @@ If you customize `OVERLEAF_SKILL_STATE_DIR`, use the same directory for the appl
 ### What survives project migration?
 
 Owned projects are copied to the target account. Shared projects are rejoined when permissions allow, with copying used where needed. Copies have new IDs, and history, comments, and collaboration relationships may not be preserved unchanged. Some migration paths enable link sharing or send invitations. Back up important projects and check content and access afterward.
+
+### How do I turn off telemetry?
+
+Choose on first launch or turn it off at any time under **Settings → Product telemetry**. When enabled, MOGA sends a random installation ID, platform and app version, feature usage, task outcomes, durations, and error categories to a third-party analytics service. It excludes account details, credentials, project content, paths, and raw logs. Standalone Overleaf Skills sends no telemetry.
 
 ### Where are accounts and credentials stored?
 

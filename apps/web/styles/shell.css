@@ -305,11 +305,14 @@ body.sidebar-collapsed {
 .metric-bridge .metric-value {
   color: var(--ink);
 }
+dialog.modal::backdrop,
+.modal-backdrop {
+  background: #1118;
+}
 .modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 100;
-  background: #1118;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -337,6 +340,17 @@ body.sidebar-collapsed {
 .modal p {
   font-size: 12px;
   line-height: 1.8;
+}
+dialog.modal {
+  margin: auto;
+}
+dialog.modal p + p,
+#usage-preview,
+#telemetry-detail {
+  margin-top: 10px;
+}
+#telemetry-error {
+  color: var(--red);
 }
 .onboarding-modal {
   width: min(820px, 100%);

@@ -405,10 +405,10 @@ body[data-theme] summary:active {
   color: var(--interaction-ink);
   border-color: var(--interaction-border);
 }
-/* 四个主动作使用黑白按键，其余控件保持中性。 */
+/* 主动作使用黑白按键，其余控件保持中性。 */
 body[data-theme] :is(
   #switch-execute, #registration-submit, #card-submit, #address-submit,
-  .account-primary-switch.ready
+  .account-primary-switch.ready, #telemetry-accept
 ) {
   background: var(--action-fill);
   color: var(--action-ink);
@@ -436,7 +436,7 @@ body[data-theme] .account-primary-switch.unavailable {
 }
 body[data-theme] :is(
   #switch-execute, #registration-submit, #card-submit, #address-submit,
-  .account-primary-switch.ready
+  .account-primary-switch.ready, #telemetry-accept
 ):is(:hover, :focus-visible, :active, .busy) {
   background: var(--action-selected);
   color: var(--action-selected-ink);

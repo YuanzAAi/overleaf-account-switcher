@@ -22,6 +22,7 @@ import {
   renderError,
   renderExtensionStatus,
   renderOnboarding,
+  renderTelemetry,
   renderRuntimeHealthStrip,
   renderTempProfilePreview,
   renderTopProfile,
@@ -869,12 +870,15 @@ export function checkServiceHealth() {
   // 日志流有独立连接，不能代替普通 HTTP 请求的响应检测。
   healthRequest = (async () => {
     const previousBridgeConnected = extensionBridgeConnected();
+    const previousTelemetry = state.config?.telemetry;
     try {
       const [health, config] = await Promise.all([
         fetchJson(endpoints.health, 5000), fetchJson(endpoints.config, 5000),
       ]);
       const skillsChanged = JSON.stringify(config.skills) !== JSON.stringify(state.config?.skills);
+      if (previousTelemetry !== state.config?.telemetry) config.telemetry = state.config.telemetry;
       state.config = config;
+      renderTelemetry(config);
       if (skillsChanged) {
         renderSkills(config);
         if (!document.getElementById("onboarding-modal").hidden) renderOnboarding(config);

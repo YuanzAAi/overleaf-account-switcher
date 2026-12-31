@@ -1,3 +1,12 @@
+import { endpoints, state } from "./state.js";
+
+export function reportUsage(event, fields = {}) {
+  if (state.config?.telemetry !== "enabled") return;
+  void request(endpoints.usage, {
+    method: "POST", payload: { event, ...fields }, timeoutMs: 3000,
+  }).catch(() => {});
+}
+
 function responseError(path, response, data, message) {
   return Object.assign(new Error(data?.error || message || `${response.status} ${response.statusText}`), {
     route: path,

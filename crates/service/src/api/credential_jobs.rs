@@ -1,5 +1,6 @@
 use super::*;
 use crate::account_session::AccountSessionSnapshot;
+use crate::runtime::telemetry::Reporter;
 
 pub(super) fn queue_credential_add_browser_session_response(
     state: &mut ApiState,
@@ -301,6 +302,17 @@ pub(super) enum CredentialBrowserOperation {
 }
 
 impl CredentialBrowserOperation {
+    fn kind(self) -> TaskOperationKind {
+        match self {
+            Self::Add => TaskOperationKind::AccountCredentialsAdd,
+            Self::Refresh => TaskOperationKind::AccountCredentialsRefresh,
+            Self::PasswordChange => TaskOperationKind::OverleafPasswordChange,
+            Self::GitTokenRefresh => TaskOperationKind::AccountGitTokenRefresh,
+            Self::GitToken => TaskOperationKind::AccountGitTokenGenerate,
+            Self::BrowserLogin => TaskOperationKind::BrowserLogin,
+        }
+    }
+
     fn task_label(self) -> &'static str {
         match self {
             Self::Add => "账号密码添加账号",
@@ -699,6 +711,7 @@ pub(super) fn queue_credential_browser_batch_response(
         commit_lock,
         coordinator: coordinator.clone(),
         accumulator,
+        reporter: state.tasks.telemetry.reporter(),
         has_proxy_fallback,
         now_unix,
     };
@@ -798,8 +811,17 @@ struct CredentialBrowserBatchJob {
     commit_lock: Arc<StdMutex<()>>,
     coordinator: BrowserBatchCoordinator,
     accumulator: Arc<StdMutex<CredentialBrowserBatchAccumulator>>,
+    reporter: Reporter,
     has_proxy_fallback: bool,
     now_unix: i64,
+}
+
+/// 开始处理时创建，首次终态时取出：未开始的项不计，每项至多一条。
+struct CredentialItemTrace {
+    started: Instant,
+    execution: &'static str,
+    interaction_required: bool,
+    proxy_retried: bool,
 }
 
 #[derive(Clone)]
@@ -816,6 +838,8 @@ struct CredentialBrowserItemJob {
     commit_lock: Arc<StdMutex<()>>,
     coordinator: BrowserBatchCoordinator,
     accumulator: Arc<StdMutex<CredentialBrowserBatchAccumulator>>,
+    reporter: Reporter,
+    trace: Arc<StdMutex<Option<CredentialItemTrace>>>,
     has_proxy_fallback: bool,
     now_unix: i64,
 }
@@ -966,6 +990,8 @@ impl CredentialBrowserBatchJob {
                     commit_lock: Arc::clone(&self.commit_lock),
                     coordinator: self.coordinator.clone(),
                     accumulator: Arc::clone(&self.accumulator),
+                    reporter: self.reporter.clone(),
+                    trace: Arc::default(),
                     has_proxy_fallback: self.has_proxy_fallback,
                     now_unix: self.now_unix,
                 };
@@ -1105,6 +1131,31 @@ impl CredentialBrowserBatchJob {
 }
 
 impl CredentialBrowserItemJob {
+    fn update_trace(&self, update: impl FnOnce(&mut CredentialItemTrace)) {
+        if let Ok(mut trace) = self.trace.lock() {
+            if let Some(trace) = trace.as_mut() {
+                update(trace);
+            }
+        }
+    }
+
+    fn capture_item(&self, outcome: &'static str) {
+        let Some(trace) = self.trace.lock().ok().and_then(|mut trace| trace.take()) else {
+            return;
+        };
+        self.reporter.capture(
+            "credential_item",
+            json!({
+                "operation": self.operation.kind().as_str(),
+                "execution": trace.execution,
+                "outcome": outcome,
+                "interaction_required": trace.interaction_required,
+                "proxy_retried": trace.proxy_retried,
+                "duration_ms": trace.started.elapsed().as_millis() as u64,
+            }),
+        );
+    }
+
     fn save_login(
         &self,
         runtime: &tokio::runtime::Runtime,
@@ -1447,6 +1498,7 @@ impl CredentialBrowserItemJob {
             TaskLogLevel::Info,
             "阶段：协议登录",
         );
+        self.update_trace(|trace| trace.execution = "protocol");
         let (transport, user) =
             match runtime.block_on(ReqwestSessionTransport::try_login_with_device_history(
                 email,
@@ -1530,6 +1582,7 @@ impl CredentialBrowserItemJob {
             let original = original.as_ref()?;
             if let Some(cookies) = original.cookies().cloned() {
                 let mut transport = ReqwestSessionTransport::new(cookies);
+                self.update_trace(|trace| trace.execution = "protocol");
                 let identity = runtime.block_on(transport.fetch_user_info()).ok();
                 let expected = self.plan.email().map(str::trim);
                 if browser_task_cancel_requested(shared_state, &self.task_id) {
@@ -1654,6 +1707,8 @@ impl CredentialBrowserItemJob {
                     return result;
                 }
                 if browser_task_cancel_requested(shared_state, &self.task_id) {
+                    // 业务终态沿用失败路径，统计按用户取消记录。
+                    self.capture_item("cancelled");
                     return Err("用户取消".to_string());
                 }
                 let saved_session = self.capture_account_session()?;
@@ -1694,6 +1749,8 @@ impl CredentialBrowserItemJob {
                     return result;
                 }
                 if browser_task_cancel_requested(shared_state, &self.task_id) {
+                    // 业务终态沿用失败路径，统计按用户取消记录。
+                    self.capture_item("cancelled");
                     return Err("用户取消".to_string());
                 }
                 self.browser_git_token(runtime, browser, Some(&original))
@@ -1771,6 +1828,16 @@ impl CredentialBrowserItemJob {
             self.finish_cancelled(&shared_state, "用户取消");
             return;
         }
+        if self.reporter.active() {
+            if let Ok(mut trace) = self.trace.lock() {
+                *trace = Some(CredentialItemTrace {
+                    started: Instant::now(),
+                    execution: "none",
+                    interaction_required: false,
+                    proxy_retried: false,
+                });
+            }
+        }
         if let Some(message) = self.plan.startup_error().map(ToOwned::to_owned) {
             self.log_stage(&shared_state, TaskLogLevel::Warning, "阶段：启动校验失败");
             self.finish_failed(&shared_state, message);
@@ -1846,6 +1913,13 @@ impl CredentialBrowserItemJob {
             }
         };
         self.log_stage(&shared_state, TaskLogLevel::Info, "阶段：启动浏览器会话");
+        self.update_trace(|trace| {
+            trace.execution = if trace.execution == "none" {
+                "browser"
+            } else {
+                "browser_fallback"
+            };
+        });
         let (mut runtime, mut session) = match open_account_browser_session(
             Arc::clone(&self.local_chrome),
             ChromeProxyAttempt::Primary,
@@ -2077,6 +2151,7 @@ impl CredentialBrowserItemJob {
                 {
                     self.cleanup_session(&shared_state, &runtime, session, "切换代理");
                     self.log_stage(&shared_state, TaskLogLevel::Warning, "阶段：切换代理后重试");
+                    self.update_trace(|trace| trace.proxy_retried = true);
                     match open_account_browser_session(
                         Arc::clone(&self.local_chrome),
                         ChromeProxyAttempt::Fallback,
@@ -2184,6 +2259,7 @@ impl CredentialBrowserItemJob {
         if browser_task_cancel_requested(shared_state, &self.task_id) {
             return BrowserLoginSavedCookieAction::NotApplicable;
         }
+        self.update_trace(|trace| trace.execution = "saved_session");
         match runtime.block_on(open_account_browser_login_with_session(
             &plan.alias,
             plan.email.clone(),
@@ -2283,6 +2359,7 @@ impl CredentialBrowserItemJob {
             TaskLogLevel::Warning,
             format!("阶段：等待用户输入（{}）", task_user_input_kind_name(kind)),
         );
+        self.update_trace(|trace| trace.interaction_required = true);
         let snapshot =
             match self
                 .coordinator
@@ -2494,7 +2571,21 @@ impl CredentialBrowserItemJob {
                 )
             }
         };
+        let outcome = match &item {
+            CredentialBrowserBatchItem::Credential(item) => match item.status {
+                CredentialBatchItemStatus::Imported | CredentialBatchItemStatus::Updated => {
+                    "completed"
+                }
+                CredentialBatchItemStatus::SkippedDuplicateEmail => "skipped",
+                // 凭据已保存，仅账号信息未完整刷新。
+                CredentialBatchItemStatus::Failed => "partial",
+            },
+            CredentialBrowserBatchItem::GitToken(item) if item.skipped => "skipped",
+            _ if completed => "completed",
+            _ => "failed",
+        };
         self.store_terminal_item(item);
+        self.capture_item(outcome);
         if completed {
             self.log_stage(shared_state, TaskLogLevel::Info, "终态：完成");
             let _ = self.coordinator.mark_completed(
@@ -2543,6 +2634,7 @@ impl CredentialBrowserItemJob {
                 error: None,
             },
         ));
+        self.capture_item("skipped");
         let _ = self.coordinator.mark_completed(
             &self.task_id,
             &self.item_id,
@@ -2563,6 +2655,7 @@ impl CredentialBrowserItemJob {
         let message = message.into();
         self.log_stage(shared_state, TaskLogLevel::Warning, "终态：失败");
         self.store_terminal_item(self.failure_item(message.clone()));
+        self.capture_item("failed");
         let _ = self
             .coordinator
             .mark_failed(&self.task_id, &self.item_id, message.clone());
@@ -2581,6 +2674,7 @@ impl CredentialBrowserItemJob {
         let message = message.into();
         self.log_stage(shared_state, TaskLogLevel::Warning, "终态：取消");
         self.store_terminal_item(self.cancelled_item(message.clone()));
+        self.capture_item("cancelled");
         let _ = self
             .coordinator
             .request_item_cancel(&self.task_id, &self.item_id);

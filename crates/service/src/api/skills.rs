@@ -229,6 +229,7 @@ pub(super) fn manage_response(state: &mut ApiState, body: &str) -> ApiResponse {
     ) {
         return response;
     }
+    state.tasks.telemetry.detail(&task_id, "agent", request.agent);
     let id = task_id.clone();
     let job = ApiBackgroundJob::new("skills-manage", move |shared| {
         let result = run_installer(&shared, &id, request.agent, request.action, owner);

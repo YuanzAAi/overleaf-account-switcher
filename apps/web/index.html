@@ -33,6 +33,39 @@
       </div>
     </header>
 
+    <dialog id="telemetry-choice" class="modal app-confirm-modal" aria-labelledby="telemetry-title" aria-describedby="telemetry-description">
+      <div class="confirm-copy">
+        <h2 id="telemetry-title">是否开启产品遥测？</h2>
+        <p id="telemetry-description">开启后，MOGA 会向第三方统计服务发送随机安装标识、系统和应用版本、功能使用情况、任务结果、耗时及错误类别。</p>
+        <p class="muted">不含账号信息、凭据、项目内容、路径或原始日志。可在「设置运行」随时关闭。</p>
+        <p id="telemetry-error" role="alert" hidden></p>
+      </div>
+      <div class="modal-actions confirm-actions">
+        <button id="telemetry-decline" type="button">关闭并继续</button>
+        <button id="telemetry-accept" type="button" autofocus>开启并继续</button>
+      </div>
+    </dialog>
+
+    <dialog id="usage-feedback" class="modal" aria-labelledby="usage-feedback-title">
+      <form class="confirm-copy">
+        <h2 id="usage-feedback-title">哪里需要改进？</h2>
+        <select name="topic" aria-label="问题类型" required>
+          <option value="">选择问题类型</option>
+          <option value="login">登录与验证</option>
+          <option value="switching">换号与同步</option>
+          <option value="projects">项目与下载</option>
+          <option value="skills">Overleaf Skills</option>
+          <option value="performance">运行速度</option>
+          <option value="interface">界面与操作</option>
+        </select>
+        <p class="muted" id="usage-preview"></p>
+        <div class="modal-actions">
+          <button type="button" id="feedback-cancel">取消</button>
+          <button type="submit">发送反馈</button>
+        </div>
+      </form>
+    </dialog>
+
     <div id="onboarding-modal" class="modal-backdrop" hidden>
       <section class="modal onboarding-modal" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
         <div class="section-header onboarding-head">
@@ -734,6 +767,18 @@
                 <pre id="docker-update-command" class="update-command"></pre>
                 <div class="settings-action-row"><button id="copy-update-command" type="button">复制更新命令</button></div>
               </div>
+            </section>
+            <section id="telemetry-card" class="settings-card" hidden>
+              <div class="settings-card-head">
+                <h3>产品遥测</h3>
+                <span id="telemetry-status" class="muted" role="status"></span>
+              </div>
+              <div class="settings-action-row">
+                <button id="telemetry-toggle" type="button">关闭遥测</button>
+                <button id="telemetry-info" type="button" aria-expanded="false" aria-controls="telemetry-detail">查看说明</button>
+                <button id="telemetry-feedback" type="button">反馈问题</button>
+              </div>
+              <p id="telemetry-detail" class="muted" hidden></p>
             </section>
             <section class="settings-card settings-card-wide">
               <div class="settings-card-head">

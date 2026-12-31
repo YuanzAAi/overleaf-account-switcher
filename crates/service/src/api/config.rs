@@ -1,8 +1,9 @@
-use super::errors::path_string;
+use super::errors::{io_error_response, json_response, parse_json_request, path_string};
 use super::runtime::runtime_storage_status;
 use super::{
     extension_bridge_client_count, ApiState, ServiceApiRouteSpec, HEALTH_PATH, SERVICE_API_ROUTES,
 };
+use crate::runtime::telemetry::{Choice, Telemetry};
 use crate::{TaskAvailableAction, TaskOperationKind, TaskUserInputKind};
 use overleaf_browser::{
     detect_chrome_executable, BrowserCleanupPlan, BrowserCleanupStep, BrowserSessionDescriptor,
@@ -11,12 +12,14 @@ use overleaf_browser::{
     PROFILE_REMOVE_RETRY_ATTEMPTS, PROFILE_REMOVE_RETRY_DELAY_MS, USER_WINDOW_PROFILE_PREFIX,
 };
 use overleaf_storage::{current_secret_storage_status, SecretStorageStatus};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::{env, path::PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ServiceConfigBody {
     pub skills: Vec<super::SkillInstallation>,
+    pub telemetry: &'static str,
     pub app_version: &'static str,
     pub deployment: &'static str,
     pub browser_viewer_port: Option<u16>,
@@ -190,10 +193,120 @@ pub(super) fn in_docker() -> bool {
     env::var("OVERLEAF_SWITCHER_DEPLOYMENT").as_deref() == Ok("docker")
 }
 
+#[derive(Deserialize)]
+struct TelemetryRequest {
+    enabled: bool,
+    #[serde(default)]
+    initial: bool,
+}
+
+pub(super) fn update_telemetry(state: &mut ApiState, body: &str) -> super::ApiResponse {
+    let request: TelemetryRequest = match parse_json_request(body) {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
+    let current = state.tasks.telemetry.status();
+    if current == "unavailable" {
+        return json_response(409, &json!({"error": "此构建未配置遥测"}));
+    }
+    // 首次启动有多个窗口时，迟到的开启请求不能覆盖已经选择的关闭。
+    if current == "pending" || (current == "enabled" && !request.enabled)
+        || (current == "disabled" && request.enabled && !request.initial)
+    {
+        let choice = if request.enabled {
+            Choice::Enabled(uuid::Uuid::new_v4())
+        } else {
+            Choice::Disabled
+        };
+        if let Err(error) = state.config.set_telemetry(choice) {
+            if request.enabled {
+                return io_error_response(error);
+            }
+            state.tasks.telemetry = Telemetry::new(Some(Choice::Disabled));
+            return json_response(200, &json!({"telemetry": "disabled", "saved": false}));
+        }
+        state.tasks.telemetry = Telemetry::new(Some(choice));
+    }
+    json_response(200, &json!({"telemetry": state.tasks.telemetry.status()}))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Page {
+    Dashboard,
+    Accounts,
+    Registration,
+    Resources,
+    Settings,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum FeedbackTopic {
+    Login,
+    Switching,
+    Projects,
+    Skills,
+    Performance,
+    Interface,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
+enum Usage {
+    WorkspaceOpened,
+    ExtensionConnected,
+    PageViewed { page: Page },
+    RegistrationSubmitted { count: u16 },
+    UpdateChecked { manual: bool, available: Option<bool> },
+    ClientError,
+    Feedback { topic: FeedbackTopic },
+}
+
+pub(super) fn record_usage(state: &ApiState, body: &str) -> super::ApiResponse {
+    let reporter = state.tasks.telemetry.reporter();
+    if !reporter.active() {
+        return json_response(409, &json!({"error": "遥测未开启"}));
+    }
+    let event: Usage = match parse_json_request(body) {
+        Ok(event) => event,
+        Err(response) => return response,
+    };
+    let queued = match event {
+        Usage::WorkspaceOpened => {
+            let connected = extension_bridge_client_count(state) > 0;
+            let queued = reporter.capture("workspace_opened", json!({
+                "extension_connected": connected,
+                "browser_available": state.browser_automation.is_some(),
+            }));
+            if connected {
+                reporter.capture("extension_connected", json!({}));
+            }
+            queued
+        }
+        Usage::ExtensionConnected => reporter.capture("extension_connected", json!({})),
+        Usage::PageViewed { page } => reporter.capture("page_viewed", json!({"page": page})),
+        Usage::RegistrationSubmitted { count } => {
+            reporter.capture("registration_submitted", json!({"batch_size": count}))
+        }
+        Usage::UpdateChecked { manual, available } => reporter.capture("update_checked", json!({
+            "manual": manual, "success": available.is_some(), "available": available,
+        })),
+        Usage::ClientError => reporter.exception("interface", "client_error"),
+        Usage::Feedback { topic } => reporter.capture("feedback", json!({
+            "topic": topic,
+            "extension_connected": extension_bridge_client_count(state) > 0,
+            "browser_available": state.browser_automation.is_some(),
+        })),
+    };
+    json_response(202, &json!({"queued": queued}))
+}
+
 pub(super) fn config_body(state: &ApiState) -> ServiceConfigBody {
     let bridge_client_count = extension_bridge_client_count(state);
     ServiceConfigBody {
         skills: super::skills::installations(state),
+        telemetry: state.tasks.telemetry.status(),
         app_version: env!("CARGO_PKG_VERSION"),
         deployment: if in_docker() { "docker" } else { "native" },
         browser_viewer_port: env::var("OVERLEAF_SWITCHER_BROWSER_VIEWER_PORT")

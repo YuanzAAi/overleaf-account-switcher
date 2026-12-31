@@ -16,7 +16,7 @@ import {
 } from "./state.js";
 import { agentNames, escapeAttr, escapeHtml, statusText, writeClipboard } from "./format.js";
 
-import { fetchJson } from "./http.js";
+import { fetchJson, reportUsage, request } from "./http.js";
 import { checkServiceHealth, detectCurrentBrowserAccount, postJson, refresh } from "./sync.js";
 import {
   browserProfileActions,
@@ -41,6 +41,103 @@ import {
 import { desktopBridgeStatus, taskBrowserUrl } from "./bridge.js";
 import { renderSkills } from "./skills.js";
 import { applyRuntimeLogCollapsed, nonNegativeCount } from "./tasks/list.js";
+
+let usageActive = false;
+let bridgeReported = false;
+let savingTelemetry = false;
+
+export function renderTelemetry(config) {
+  if (savingTelemetry) return;
+  const status = config.telemetry;
+  const available = ["enabled", "disabled", "pending"].includes(status);
+  const enabled = status === "enabled";
+  const choice = document.getElementById("telemetry-choice");
+  document.getElementById("telemetry-card").hidden = !available;
+  document.getElementById("app-update-card").classList.toggle("settings-card-wide", !available);
+  document.getElementById("telemetry-status").textContent = enabled ? "已开启" : "已关闭";
+  document.getElementById("telemetry-toggle").textContent = enabled ? "关闭遥测" : "开启遥测";
+  document.getElementById("telemetry-feedback").hidden = !enabled;
+  if (!enabled) document.getElementById("usage-feedback").close();
+  if (status === "pending") {
+    if (!choice.open) choice.showModal();
+  } else if (choice.open) {
+    choice.close();
+    renderOnboarding(config);
+  }
+  const connected = enabled && config.extension_bridge_connected;
+  if (enabled && !usageActive) reportUsage("workspace_opened");
+  else if (connected && !bridgeReported) reportUsage("extension_connected");
+  usageActive = enabled;
+  bridgeReported = connected;
+}
+
+async function saveTelemetry(enabled) {
+  if (savingTelemetry) return;
+  savingTelemetry = true;
+  const initial = state.config.telemetry === "pending";
+  const error = document.getElementById("telemetry-error");
+  const buttons = document.querySelectorAll("#telemetry-choice button, #telemetry-toggle");
+  buttons.forEach((button) => { button.disabled = true; });
+  error.hidden = true;
+  try {
+    const result = await request(endpoints.telemetry, {
+      method: "POST", payload: { enabled, initial }, timeoutMs: 5000,
+    });
+    state.config.telemetry = result.telemetry;
+    if (result.saved === false) {
+      showToast({ tone: "warning", title: "本次运行已关闭遥测，设置未保存。请检查数据目录权限。" });
+    }
+  } catch {
+    const message = "遥测设置未能保存，请检查本地服务和数据目录权限。";
+    if (initial) {
+      error.textContent = message;
+      error.hidden = false;
+    } else {
+      showToast({ tone: "error", title: message });
+    }
+  } finally {
+    savingTelemetry = false;
+    buttons.forEach((button) => { button.disabled = false; });
+    renderTelemetry(state.config);
+  }
+}
+
+export function setupTelemetry() {
+  const choice = document.getElementById("telemetry-choice");
+  choice.addEventListener("cancel", (event) => event.preventDefault());
+  document.getElementById("telemetry-accept").addEventListener("click", () => saveTelemetry(true));
+  document.getElementById("telemetry-decline").addEventListener("click", () => saveTelemetry(false));
+  document.getElementById("telemetry-toggle").addEventListener("click", () => saveTelemetry(state.config.telemetry !== "enabled"));
+  const detail = document.getElementById("telemetry-detail");
+  detail.textContent = [...choice.querySelectorAll("p:not([role])")].map((p) => p.textContent).join("");
+  document.getElementById("telemetry-info").addEventListener("click", ({ currentTarget }) => {
+    detail.hidden = !detail.hidden;
+    currentTarget.setAttribute("aria-expanded", String(!detail.hidden));
+    currentTarget.textContent = detail.hidden ? "查看说明" : "收起说明";
+  });
+  const feedback = document.getElementById("usage-feedback");
+  document.getElementById("telemetry-feedback").addEventListener("click", () => {
+    const config = state.config;
+    document.getElementById("usage-preview").textContent =
+      `随问题类型发送：MOGA ${config.app_version}、系统与构建信息、随机安装标识、` +
+      `浏览器自动化${config.browser_automation_configured ? "可用" : "不可用"}、扩展${config.extension_bridge_connected ? "已连接" : "未连接"}。不附带日志。`;
+    feedback.querySelector("form").reset();
+    feedback.showModal();
+  });
+  document.getElementById("feedback-cancel").addEventListener("click", () => feedback.close());
+  feedback.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const topic = new FormData(event.target).get("topic");
+    feedback.close();
+    try {
+      const result = await request(endpoints.usage, { method: "POST", payload: { event: "feedback", topic }, timeoutMs: 5000 });
+      if (!result.queued) throw new Error();
+      showToast({ tone: "success", title: "反馈已加入发送队列" });
+    } catch {
+      showToast({ tone: "error", title: "反馈未提交，请稍后重试" });
+    }
+  });
+}
 
 export function extensionBridgeStatus(config = state.config) {
   const extensionDir = extensionDirectory(config);
@@ -112,6 +209,7 @@ export function renderExtensionStatus(config = state.config) {
 }
 
 export function renderOnboarding(config = state.config) {
+  if (config?.telemetry === "pending") return;
   const modal = document.getElementById("onboarding-modal");
   const statusBox = document.getElementById("onboarding-status");
   if (!modal || !statusBox) return;

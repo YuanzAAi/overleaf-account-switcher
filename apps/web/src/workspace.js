@@ -1,3 +1,4 @@
+import { reportUsage } from "./http.js";
 import {
   showToast,
   reportUiOperationFailure,
@@ -417,6 +418,7 @@ export function setActivePage(page, options = {}) {
   const nextPage = ["dashboard", "accounts", "registration", "resources", "settings"].includes(page)
     ? page
     : "accounts";
+  if (state.activePage !== nextPage) reportUsage("page_viewed", { page: nextPage });
   state.activePage = nextPage;
   const nav = document.querySelector(".sidebar-nav");
   const navIndex = ["dashboard", "accounts", "registration", "resources", "settings"].indexOf(nextPage);

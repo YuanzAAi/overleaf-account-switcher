@@ -1,6 +1,6 @@
 import { manageSkill, setupSyncSkillsPreference } from "./skills.js";
 import { checkForUpdates, copyDockerUpdateCommand, installUpdate } from "./updates.js";
-import { showRuntimeDiagnostics } from "./settings.js";
+import { reportUsage } from "./http.js";
 import {
   closeConfirmDialog,
   handleToastClick,
@@ -47,6 +47,8 @@ import {
   restoreSelectedProfile,
   saveBrowserProxyPolicy,
   scanRuntimeArtifacts,
+  setupTelemetry,
+  showRuntimeDiagnostics,
   syncBrowserProxyFields,
 } from "./settings.js";
 import {
@@ -99,6 +101,10 @@ import {
 } from "./accounts/list.js";
 
 export function setupControls() {
+  setupTelemetry();
+  const reportError = () => reportUsage("client_error");
+  window.addEventListener("error", reportError);
+  window.addEventListener("unhandledrejection", reportError);
   setupSyncSkillsPreference();
   document.getElementById("check-updates").addEventListener("click", checkForUpdates);
   document.getElementById("update-notification").addEventListener("click", () => {

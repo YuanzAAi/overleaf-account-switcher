@@ -3,7 +3,7 @@ use crate::projects::migration::reqwest_project_client;
 use base64::Engine;
 use overleaf_api::project_api::{ProjectApiClient, ProjectApiError, ReqwestProjectApiTransport};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Action {
     List,
@@ -106,6 +106,7 @@ pub(crate) fn handle(shared: &Arc<StdMutex<ApiState>>, method: &str, body: &str)
         ) {
             return response;
         }
+        state.tasks.telemetry.detail(&request.task_id, "project_action", &request.action);
         (
             document,
             alias,
@@ -330,7 +331,8 @@ async fn operate(
             let path = if pdf {
                 let compiled = client.compile_project(id).await.map_err(api_error)?;
                 let url = compile_output_url(&compiled, "output.pdf")?;
-                if url.is_none() || compiled["status"] != "success" {
+                let errors = compiled["stats"]["latexmk-errors"].as_u64().unwrap_or(0);
+                if url.is_none() || compiled["status"] != "success" || errors > 0 {
                     let message = record_compile_diagnostics(
                         client,
                         &compiled,

@@ -312,6 +312,7 @@ impl TaskSnapshotFeed {
 
 #[derive(Debug)]
 pub struct TaskStateStore {
+    pub(crate) telemetry: super::telemetry::Telemetry,
     max_logs_per_task: usize,
     next_sequence: u64,
     tasks: BTreeMap<String, TaskSnapshot>,
@@ -326,6 +327,8 @@ pub struct TaskStateStore {
 impl Clone for TaskStateStore {
     fn clone(&self) -> Self {
         let cloned = Self {
+            // 后台副本只回传快照，终态由持有任务的主队列统计。
+            telemetry: Default::default(),
             max_logs_per_task: self.max_logs_per_task,
             next_sequence: self.next_sequence,
             tasks: self.tasks.clone(),
@@ -370,6 +373,7 @@ pub enum TaskStateError {
 impl TaskStateStore {
     pub fn new(max_logs_per_task: usize) -> Self {
         Self {
+            telemetry: Default::default(),
             max_logs_per_task,
             next_sequence: 1,
             tasks: BTreeMap::new(),
@@ -564,6 +568,7 @@ impl TaskStateStore {
         if let Ok(mut requests) = self.cancel_requests.lock() {
             requests.remove(&task_id);
         }
+        self.telemetry.start(&snapshot);
         self.tasks.insert(task_id.clone(), snapshot);
         self.append_log(&task_id, TaskLogLevel::Info, TASK_STARTED_MESSAGE)
     }
@@ -1331,14 +1336,11 @@ impl TaskStateStore {
     }
 
     fn release_locks_for_task(&mut self, task_id: &str) {
-        let locked_aliases = self
-            .tasks
-            .get(task_id)
-            .map(|task| task.locked_aliases.clone())
-            .unwrap_or_default();
-        for alias in locked_aliases {
-            if self.account_locks.get(&alias).map(String::as_str) == Some(task_id) {
-                self.account_locks.remove(&alias);
+        let Some(task) = self.tasks.get(task_id) else { return };
+        self.telemetry.finish(task);
+        for alias in &task.locked_aliases {
+            if self.account_locks.get(alias).map(String::as_str) == Some(task_id) {
+                self.account_locks.remove(alias);
             }
         }
     }
