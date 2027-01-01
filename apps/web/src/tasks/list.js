@@ -1161,6 +1161,7 @@ export async function retryTask(button) {
   }
   const requiresConfirmation = descriptor && descriptor.replay_safety === "requires_confirmation";
   if (requiresConfirmation) {
+    const revision = state.browserTargetRevision;
     const switching = descriptor.operation_kind === "account_switch_execute";
     const confirmed = await showConfirmDialog({
       eyebrow: "任务重试",
@@ -1176,6 +1177,10 @@ export async function retryTask(button) {
     });
     if (!confirmed) {
       showToast({ tone: "info", title: "已取消重试", message: taskId });
+      return;
+    }
+    if (needsProfile && revision !== state.browserTargetRevision) {
+      showToast({ tone: "warning", title: "Chrome 档案已切换，请重新确认" });
       return;
     }
   }

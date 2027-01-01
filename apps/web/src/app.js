@@ -8,6 +8,7 @@ import {
 import { setupIcons } from "./icons.js";
 import {
   closeAccountDeleteModal,
+  closeAccountMenus,
   closeAccountWorkbench,
   handleAccountAliasInput,
   handleAccountCardSelectionClick,
@@ -235,7 +236,10 @@ document.addEventListener("DOMContentLoaded", () => {
   const profileMenu = profileSelect.closest("details");
   profileMenu.addEventListener("keydown", handleProfileMenuKeydown);
   profileMenu.addEventListener("toggle", () => {
-    if (profileMenu.open) void checkServiceHealth();
+    if (!profileMenu.open) return;
+    closeAccountMenus(profileMenu);
+    if (profileMenu.querySelector(".compact-select-panel").hidden) profileMenu.open = false;
+    void checkServiceHealth();
   });
   document.getElementById("install-profile").addEventListener("change", (event) => saveSelectedProfile(event.target.value));
   document.getElementById("theme-toggle")?.addEventListener("click", toggleUiTheme);

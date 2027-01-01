@@ -293,6 +293,14 @@ export function setupAccountMenus() {
   document.querySelectorAll(".account-add-menu, .account-status-menu, .compact-select").forEach((menu) => {
     const summary = menu.querySelector("summary");
     if (!summary) return;
+    if (menu.matches(".profile-select")) {
+      // 档案框沿用 details 的点击和键盘开合。
+      menu.addEventListener("focusout", (event) => {
+        if (event.relatedTarget && !menu.contains(event.relatedTarget)) menu.open = false;
+      });
+      window.addEventListener("blur", () => { menu.open = false; });
+      return;
+    }
     const openMenu = () => {
       cancelAccountMenuClose(menu);
       closeAccountMenus(menu);
@@ -301,8 +309,7 @@ export function setupAccountMenus() {
     const scheduleClose = () => scheduleAccountMenuClose(menu);
     menu.addEventListener("mouseenter", openMenu);
     menu.addEventListener("mouseleave", scheduleClose);
-    // 选择档案后焦点回到摘要，不能因此再次展开。
-    if (!menu.matches(".profile-select")) menu.addEventListener("focusin", openMenu);
+    menu.addEventListener("focusin", openMenu);
     menu.addEventListener("focusout", scheduleClose);
     summary.addEventListener("click", (event) => {
       event.preventDefault();
@@ -314,7 +321,7 @@ export function setupAccountMenus() {
     if (!event.target.closest(".account-add-menu, .account-status-menu, .compact-select")) {
       closeAccountMenus();
     }
-  });
+  }, true);
 }
 
 export function closeAccountMenus(exceptMenu = null) {

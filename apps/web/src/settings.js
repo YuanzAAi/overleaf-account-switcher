@@ -695,9 +695,9 @@ export function syncBrowserProxyFields() {
 }
 
 const clientStorageKey = "overleaf-switcher.chrome-clients";
-// 普通目标为安装标识或 profile:目录名，无痕目标为连接号。null 表示所选无痕已断开，须重新选择。
+// 普通档案按安装标识或目录选择，无痕只绑定当前连接号。
 let selectedTarget = "";
-let automaticClientId = "";
+let lastRegularTarget = "";
 let clientNames = new Map();
 const clientInfo = new Map();
 let profileMenuMarkup = "";
@@ -765,9 +765,9 @@ function regularClients() {
 
 export function updateExtensionSelection() {
   const clients = onlineClients();
-  // 无痕关闭后不保留其连接号、序号和档案匹配，也不切回普通档案。
-  if (typeof selectedTarget === "number" && !clients.some((client) => client.connection_id === selectedTarget)) {
-    selectedTarget = null;
+  if (typeof selectedTarget === "number" &&
+      !clients.some((client) => client.incognito && client.connection_id === selectedTarget)) {
+    selectedTarget = "";
   }
   for (const [key, info] of clientInfo) {
     if (!info.regular && !clients.some((client) => clientKey(client) === key)) clientInfo.delete(key);
@@ -779,9 +779,11 @@ export function updateExtensionSelection() {
     info.regular ||= Boolean(client.client_id) && !client.incognito;
     clientInfo.set(key, info);
   }
-  const regular = regularClients();
-  if (selectedTarget === "" && !automaticClientId && regular.length === 1) {
-    automaticClientId = clientKey(regular[0]);
+  // 手选的离线档案也保留。自动回选时优先恢复原档案，否则用最近接入的普通连接。
+  if (selectedTarget) return;
+  const regular = regularClients().filter((client) => !duplicateClient(client));
+  if (regular.length && !regular.some((client) => clientKey(client) === lastRegularTarget)) {
+    lastRegularTarget = clientKey(regular[regular.length - 1]);
   }
 }
 
@@ -792,11 +794,15 @@ export function updateClientProfiles() {
     clientInfo.get(clientKey(client)).profile = discovery.profiles
       .find((profile) => profile.connections?.includes(client.connection_id))?.name;
   }
+  // 离线选中的目录首次连上扩展时，只接受该目录唯一的普通连接。
+  if (typeof selectedTarget !== "string" || !selectedTarget.startsWith("profile:")) return;
+  const profile = keyProfile(selectedTarget);
+  const matches = regularClients().filter((client) => profile?.connections?.includes(client.connection_id));
+  if (matches.length === 1 && !duplicateClient(matches[0])) selectedTarget = clientKey(matches[0]);
 }
 
-// 未选择时使用唯一的普通连接，有多个普通连接则须由用户选择。
 function currentTarget() {
-  return selectedTarget === "" && regularClients().length < 2 ? automaticClientId : selectedTarget;
+  return selectedTarget || lastRegularTarget;
 }
 
 export function selectedExtensionClient() {
@@ -808,7 +814,8 @@ export function selectedExtensionClient() {
 
 // 已有目标但没有可用的对应连接。旧服务不区分客户端，不适用此判断。
 function targetUnavailable() {
-  return Boolean(state.config?.extension_clients) && currentTarget() !== "" && !selectedExtensionClient();
+  return Boolean(state.config?.extension_clients) && !selectedExtensionClient() &&
+    Boolean(currentTarget() || onlineClients().length || discoveredProfiles().length);
 }
 
 export function extensionTargetReady() {
@@ -820,9 +827,13 @@ export function extensionTarget() {
   return selectedExtensionClient() || undefined;
 }
 
-function keyProfile(key) {
-  const name = key.startsWith("profile:") ? key.slice(8)
+function profileDirectory(key) {
+  return key.startsWith("profile:") ? key.slice(8)
     : clientInfo.get(key)?.profile || clientNames.get(key)?.profile;
+}
+
+function keyProfile(key) {
+  const name = profileDirectory(key);
   return discoveredProfiles().find((profile) => profile.name === name);
 }
 
@@ -847,8 +858,10 @@ function offlineKey(profile) {
 
 function selectedOfflineProfile() {
   const target = currentTarget();
-  const profile = typeof target === "string" && keyProfile(target);
-  return offlineProfiles().includes(profile) ? profile : null;
+  if (typeof target !== "string" || !state.config?.extension_clients) return null;
+  if (!target && !regularClients().length) return selectedChromeProfile();
+  const profile = keyProfile(target);
+  return profile && offlineProfiles().includes(profile) ? profile : null;
 }
 
 function clientLabel(client) {
@@ -861,16 +874,18 @@ function clientLabel(client) {
 
 export function profilePlaceholder() {
   if (state.serviceHealth === "unavailable") return "等待服务连接";
+  const client = selectedExtensionClient();
+  if (client) return clientLabel(client);
   const clients = onlineClients();
-  const target = currentTarget();
-  if (target === null) return "请选择 Chrome 档案";
-  const unavailable = targetUnavailable();
-  if (unavailable && (!clients.length || selectedOfflineProfile())) {
-    return `${keyName(target) || "所选档案"} · 未连接`;
-  }
+  const profile = selectedOfflineProfile();
+  if (profile) return `${profileLabel(profile)} · 未连接`;
   if (clients.length && clients.every(duplicateClient)) return "档案标识重复";
-  if (unavailable) return "档案连接已变更，请重选";
-  return extensionBridgeConnected() ? "请选择 Chrome 档案" : "等待扩展连接";
+  if (clients.length && !regularClients().length) return "仅无痕窗口已连接";
+  if (clients.length) return "档案连接已变更，请重选";
+  const target = currentTarget();
+  const name = keyName(target) || profileDirectory(target);
+  if (name) return `${name} · 未连接`;
+  return "等待扩展连接";
 }
 
 function duplicateClient(client) {
@@ -933,6 +948,7 @@ export function renderTopProfile() {
     const focused = panel.contains(document.activeElement) && document.activeElement.dataset.compactSelectValue;
     panel.innerHTML = profileMenuMarkup = markup;
     panel.hidden = !items.length;
+    if (panel.hidden) menu.open = false;
     if (focused) {
       const button = panel.querySelector(`[data-compact-select-value="${CSS.escape(focused)}"]:enabled`);
       (button || summary).focus({ preventScroll: true });
@@ -1021,15 +1037,16 @@ export async function handleProfileSelectionChange(event) {
     return;
   }
   if (!value) return;
-  if (value === selectedValue()) {
+  const client = onlineClients().find((c) => String(c.connection_id) === value);
+  if (client && value === selectedValue()) {
     // 重选当前项只确认选择，不重复检测账号。
     const target = currentTarget();
     if (typeof target === "string") selectTarget(target);
     return;
   }
-  const client = onlineClients().find((c) => String(c.connection_id) === value);
   const profile = offlineProfiles().find((p) => `profile:${p.name}` === value);
   if (client?.incognito) {
+    if (typeof selectedTarget === "string" && selectedTarget) lastRegularTarget = selectedTarget;
     selectedTarget = client.connection_id;
   } else if (client) {
     selectTarget(clientKey(client));

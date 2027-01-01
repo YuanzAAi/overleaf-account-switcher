@@ -88,11 +88,18 @@ async function refreshBrowserProfiles(checkNewProfile = true) {
   const profiles = browserProfileDiscoverySupported(state.config?.api_capabilities)
     ? await fetchOptionalJson(endpoints.browserProfiles) : null;
   if (revision !== profileRevision) return;
+  const previousConnection = selectedExtensionClient()?.connection_id;
   state.browserProfiles = profiles;
   updateClientProfiles();
-  renderTopProfile();
-  renderBrowserProfiles(profiles);
-  renderRuntimeHealthStrip(state.config);
+  if (previousConnection !== selectedExtensionClient()?.connection_id) {
+    void refreshBrowserTarget(!refreshWillDetect);
+  } else {
+    renderTopProfile();
+    renderBrowserProfiles(profiles);
+    renderExtensionStatus();
+    renderRuntimeHealthStrip(state.config);
+  }
+  if (!document.getElementById("onboarding-modal").hidden) renderOnboarding(state.config);
   // 新建档案时，Chrome 可能先连接扩展，数秒后才把档案名写入 Local State。
   if (checkNewProfile && profiles?.local_state_present && state.config.extension_clients?.some(
     (client) => client.client_id && !profiles.profiles.some((p) => p.connections?.includes(client.connection_id)),
