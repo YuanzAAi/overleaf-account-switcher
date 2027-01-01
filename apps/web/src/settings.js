@@ -931,7 +931,6 @@ export function renderTopProfile() {
     </button>`).join("");
   if (markup !== profileMenuMarkup) {
     const focused = panel.contains(document.activeElement) && document.activeElement.dataset.compactSelectValue;
-    select.replaceChildren(...items.map((item) => new Option(item.label, item.value)));
     panel.innerHTML = profileMenuMarkup = markup;
     panel.hidden = !items.length;
     if (focused) {
