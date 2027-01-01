@@ -27,6 +27,8 @@ pub struct ChromeProfileSummary {
     pub profile_dir: String,
     pub cookie_store_present: bool,
     pub last_active: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<u64>,
 }
 
 pub fn chrome_user_data_dir_candidates() -> Vec<PathBuf> {
@@ -131,7 +133,10 @@ pub fn discover_chrome_profiles(
     if let Some(info_cache) = info_cache {
         for (name, info) in info_cache {
             let profile_dir = user_data_dir.join(name);
-            if !profile_dir.is_dir() || is_non_switchable_profile_name(name) {
+            if Path::new(name).file_name() != Some(name.as_ref())
+                || !profile_dir.is_dir()
+                || is_non_switchable_profile_name(name)
+            {
                 continue;
             }
             let display_name = info
@@ -147,16 +152,6 @@ pub fn discover_chrome_profiles(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(ToOwned::to_owned);
-            let is_default_named = info
-                .get("is_using_default_name")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if name != "Default"
-                && email.is_none()
-                && (is_default_named || is_generic_chrome_profile_name(&display_name))
-            {
-                continue;
-            }
             let cookie_store_present = profile_dir.join("Network").join("Cookies").is_file()
                 || profile_dir.join("Cookies").is_file();
 
@@ -167,6 +162,7 @@ pub fn discover_chrome_profiles(
                 profile_dir: path_to_string(&profile_dir),
                 cookie_store_present,
                 last_active: last_active.is_some_and(|profiles| profiles.iter().any(|p| p == name)),
+                connections: Vec::new(),
             });
         }
     }
@@ -181,11 +177,61 @@ pub fn discover_chrome_profiles(
     })
 }
 
-fn is_generic_chrome_profile_name(display_name: &str) -> bool {
-    matches!(
-        display_name.trim().to_ascii_lowercase().as_str(),
-        "您的 chrome" | "您的 chrome profile" | "your chrome" | "your chrome profile"
-    )
+impl ChromeProfileDiscovery {
+    pub(crate) fn match_connection(&mut self, extension: &str, installation: &str, connection: u64) {
+        if installation.len() != 36
+            || !installation.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+        {
+            return;
+        }
+        let value = format!("\"{installation}\"");
+        let mut matches = self.profiles.iter_mut().filter(|profile| {
+            let storage = Path::new(&profile.profile_dir)
+                .join("Local Extension Settings")
+                .join(extension);
+            matches_installation(&storage, value.as_bytes()).unwrap_or(false)
+        });
+        if let (Some(profile), None) = (matches.next(), matches.next()) {
+            profile.connections.push(connection);
+        }
+    }
+}
+
+// 仅读取扩展的单个安装标记。档案名只用于显示，换号始终按在线连接定位。
+fn matches_installation(storage: &Path, value: &[u8]) -> io::Result<bool> {
+    let key = b"oas_client_id";
+    let mut latest_log = None;
+    let mut table_match = None;
+    for entry in fs::read_dir(storage)? {
+        let entry = entry?;
+        let path = entry.path();
+        let log = match path.extension().and_then(|ext| ext.to_str()) {
+            Some("log") => true,
+            Some("ldb") => false,
+            _ => continue,
+        };
+        if !entry.file_type()?.is_file() || entry.metadata()?.len() > 1024 * 1024 {
+            return Ok(false);
+        }
+        let data = fs::read(path)?;
+        let Some(index) = data.windows(key.len()).rposition(|w| w == key) else {
+            continue;
+        };
+        let tail = &data[index + key.len()..];
+        if log {
+            // LevelDB 日志按文件编号和写入顺序追加，最后一次写入优先于旧表。
+            let matches = tail.first() == Some(&(value.len() as u8))
+                && tail[1..].starts_with(value);
+            latest_log = latest_log.max(Some((entry.file_name(), matches)));
+        } else {
+            // 表中的键带 8 字节类型和序列号；多份记录不一致时不推断档案。
+            let matches = tail.first() == Some(&1)
+                && tail.get(8..).is_some_and(|v| v.starts_with(value))
+                && !data[..index].windows(key.len()).any(|w| w == key);
+            table_match = Some(table_match.unwrap_or(true) && matches);
+        }
+    }
+    Ok(latest_log.map_or(table_match == Some(true), |(_, matches)| matches))
 }
 
 fn dedupe_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {

@@ -5,7 +5,7 @@ import { fetchJson } from "./http.js";
 import { postJson, updateTasks } from "./sync.js";
 import { makeTaskId, registerPendingAccountOperation } from "./tasks/list.js";
 import { reportUiOperationFailure, reportUiOperationSuccess, showConfirmDialog, showToast } from "./feedback.js";
-import { renderConfig, renderOnboarding } from "./settings.js";
+import { renderConfig, renderOnboarding, selectedExtensionClient } from "./settings.js";
 
 const pending = new Set();
 const SYNC_SKILLS_STORAGE_KEY = "overleaf-switcher.sync-skills-on-switch";
@@ -15,7 +15,7 @@ export function renderSkills(config = state.config) {
   if (!container) return;
   const skills = config?.skills || [];
   container.closest(".settings-card").hidden = !skills.length;
-  document.querySelector(".account-switch-scope").hidden = !skills.some((item) => item.installed);
+  renderSwitchScope(config);
   container.innerHTML = skills.map(({ agent, path, installed }) => `
     <div class="skill-row">
       <div class="skill-info"><strong>${escapeHtml(agentNames[agent] || agent)}</strong>
@@ -30,9 +30,16 @@ export function renderSkills(config = state.config) {
     </div>`).join("");
 }
 
+function canSyncSkills(config) {
+  return !selectedExtensionClient()?.incognito && config?.skills?.some((item) => item.installed);
+}
+
+export function renderSwitchScope(config = state.config) {
+  document.querySelector(".account-switch-scope").hidden = !canSyncSkills(config);
+}
+
 export function syncSkillsOnSwitch() {
-  return Boolean(state.config?.skills?.some((item) => item.installed)
-    && document.getElementById("account-toolbar-sync-skills")?.checked);
+  return Boolean(canSyncSkills(state.config) && document.getElementById("account-toolbar-sync-skills")?.checked);
 }
 
 export function setupSyncSkillsPreference() {

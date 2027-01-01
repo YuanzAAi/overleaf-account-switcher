@@ -170,7 +170,7 @@ macOS 首次打开若提示无法验证开发者，可在确认下载来源后�
   <img src="docs/images/extension-setup.png" alt="Chrome 扩展加载与连接检测" width="820">
 </p>
 
-单文件 EXE 自动释放扩展；ZIP 用户也可加载包内的 `chrome_extension`。以应用显示的路径为准。更新扩展文件后，在 Chrome 扩展页点击“重新加载”。
+单文件 EXE 自动释放扩展，便携版可加载包内的 `chrome_extension`。原目录更新后，重启 Chrome 或在扩展页点“重新加载”即可生效。仅在无痕窗口换号时，需在扩展详情中允许无痕运行，再从顶栏选择无痕窗口。
 
 </details>
 
@@ -217,7 +217,7 @@ docker compose -f docker/compose.yml pull
 docker compose -f docker/compose.yml up -d
 ```
 
-在宿主机 Chrome 打开 `http://127.0.0.1:8765/`，即可使用与桌面版相同的工作台。需要浏览器无感换号时，在这个 Chrome 档案中加载仓库里的 `chrome_extension`，扩展连接本机 `9876` 端口。
+在宿主机 Chrome 打开 `http://127.0.0.1:8765/`。如需无感换号，从安装引导下载扩展，解压后加载 `chrome_extension` 目录。更新时覆盖原目录，再重新加载扩展。
 
 登录与注册任务使用容器内的独立浏览器。遇到 reCAPTCHA 时，点击任务等待区或“设置运行”中的**打开任务浏览器**完成验证，日常操作仍在 Web UI 中进行。
 

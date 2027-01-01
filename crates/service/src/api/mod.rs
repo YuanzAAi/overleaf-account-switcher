@@ -635,6 +635,10 @@ impl AccountSwitchCommandExecutor for ExtensionBridgeWebSocketServer {
         Some(self.clients())
     }
 
+    fn match_extension_profiles(&self, profiles: &mut overleaf_browser::ChromeProfileDiscovery) {
+        self.match_profiles(profiles);
+    }
+
     fn for_extension_client(
         &self,
         client: &ExtensionClient,
@@ -1355,7 +1359,11 @@ pub fn handle_api_request_with_body_mut(
         (_, "/" | HEALTH_PATH) => json_response(200, &json!({ "status": health() })),
         (_, "/config") => json_response(200, &config_body(state)),
         (_, "/browser/profiles") => {
-            json_response(200, &discover_chrome_profiles_from_environment())
+            let mut profiles = discover_chrome_profiles_from_environment();
+            if let Some(bridge) = &state.extension_bridge_executor {
+                bridge.match_extension_profiles(&mut profiles);
+            }
+            json_response(200, &profiles)
         }
         (_, "/dashboard") => dashboard_response(state, target, now_unix),
         (_, "/accounts") => accounts_response(state, target, now_unix),
@@ -2564,7 +2572,8 @@ fn retry_task_response(state: &mut ApiState, body: &str, now_unix: i64) -> ApiRe
         descriptor.payload.extension_client.as_mut(),
         request.extension_client,
     ) {
-        let same_installation = original.client_id.is_some() && original.client_id == selected.client_id;
+        let same_installation = !original.incognito && !selected.incognito
+            && original.client_id.is_some() && original.client_id == selected.client_id;
         if *original != selected && !same_installation {
             return json_response(
                 409,

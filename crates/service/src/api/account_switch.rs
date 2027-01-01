@@ -310,6 +310,9 @@ pub(super) fn execute_account_switch_response(
         Ok(client) => client,
         Err(response) => return response,
     };
+    if extension_client.as_ref().is_some_and(|c| c.incognito) {
+        request.sync_skills = false;
+    }
     if request.migrate_projects {
         let source = match migration_source(state, extension_client.as_ref(), false) {
             Ok(source) => source,
@@ -496,6 +499,11 @@ fn run_account_switch_background(
             project_migration_executor: Some(project_migration_executor.as_ref()),
             project_migration_control: Some(&control),
             commit_lock: Some(&commit_lock),
+            incognito: control
+                .selection
+                .extension_client
+                .as_ref()
+                .is_some_and(|c| c.incognito),
         },
     ));
 

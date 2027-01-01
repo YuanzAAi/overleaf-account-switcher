@@ -72,7 +72,7 @@
           <div>
             <span class="eyebrow">首次连接</span>
             <h2 id="onboarding-title">安装 Chrome 扩展</h2>
-            <p class="muted">浏览器换号、当前账号检测和无感换号都依赖本地扩展桥。</p>
+            <p class="muted">在常用的 Chrome 档案中加载扩展，即可检测账号和无感换号。</p>
           </div>
           <button id="onboarding-dismiss-session" class="inline-action" type="button">本次关闭</button>
         </div>
@@ -104,14 +104,14 @@
               <span class="step-index">3</span>
               <div>
                 <strong>加载本地扩展</strong>
-                <span>选择项目下的 <code>chrome_extension</code> 目录。</span>
+                <span id="onboarding-load-hint">点击“加载已解压的扩展程序”，选择扩展目录。</span>
               </div>
             </li>
             <li>
               <span class="step-index">4</span>
               <div>
-                <strong>回到应用检测</strong>
-                <span>连接成功后会解锁无感换号和浏览器账号检测。</span>
+                <strong>回到应用换号</strong>
+                <span>如需在无痕窗口换号，请先在扩展详情中允许无痕运行。</span>
               </div>
             </li>
           </ol>
@@ -119,6 +119,7 @@
         <div class="modal-actions onboarding-actions">
           <button id="onboarding-open-extensions" type="button">打开扩展管理页</button>
           <button id="onboarding-copy-path" type="button" disabled>复制扩展目录</button>
+          <a id="onboarding-download" class="ui-btn" href="/chrome_extension.zip" download hidden>下载扩展</a>
           <button id="onboarding-check-connection" type="button">检测扩展连接</button>
           <button id="onboarding-dismiss-permanent" class="secondary-action" type="button">不再显示</button>
         </div>

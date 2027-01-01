@@ -39,6 +39,8 @@ pub struct ExtensionBridgeWebSocketServer {
 pub struct ExtensionClient {
     pub client_id: Option<String>,
     pub connection_id: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incognito: bool,
 }
 
 impl ExtensionClient {
@@ -48,8 +50,13 @@ impl ExtensionClient {
     ) -> Result<&'a Self, &'static str> {
         let client = match (requested, clients) {
             (None, []) => return Err("请先连接 Chrome 扩展"),
-            (None, [only]) => only,
-            (None, _) => return Err("请选择要使用的 Chrome 档案"),
+            (None, _) => {
+                let mut regular = clients.iter().filter(|client| !client.incognito);
+                match (regular.next(), regular.next()) {
+                    (Some(only), None) => only,
+                    _ => return Err("请选择要使用的 Chrome 档案"),
+                }
+            }
             (Some(target), _) => clients
                 .iter()
                 .find(|client| *client == target)
@@ -57,7 +64,9 @@ impl ExtensionClient {
         };
         if client.client_id.is_some()
             && clients.iter().any(|other| {
-                other.connection_id != client.connection_id && other.client_id == client.client_id
+                other.connection_id != client.connection_id
+                    && other.incognito == client.incognito
+                    && other.client_id == client.client_id
             })
         {
             return Err("Chrome 档案标识重复，请只保留一个对应的扩展连接");
@@ -69,6 +78,7 @@ impl ExtensionClient {
 #[derive(Debug)]
 struct ConnectedClient {
     client: ExtensionClient,
+    extension_id: Option<String>,
     sender: mpsc::UnboundedSender<Message>,
 }
 
@@ -202,6 +212,26 @@ impl ExtensionBridgeWebSocketServer {
             .collect()
     }
 
+    pub fn match_profiles(&self, profiles: &mut crate::ChromeProfileDiscovery) {
+        let installations: Vec<_> = self
+            .state
+            .clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter_map(|entry| {
+                Some((
+                    entry.extension_id.clone()?,
+                    entry.client.client_id.clone()?,
+                    entry.client.connection_id,
+                ))
+            })
+            .collect();
+        for (extension, installation, connection) in installations {
+            profiles.match_connection(&extension, &installation, connection);
+        }
+    }
+
     pub fn for_client(&self, target: &ExtensionClient) -> Self {
         Self {
             target: Some(target.clone()),
@@ -332,17 +362,39 @@ impl fmt::Display for ExtensionBridgeWebSocketError {
 
 impl std::error::Error for ExtensionBridgeWebSocketError {}
 
-struct ExtensionOriginGuard;
+#[derive(Default)]
+struct ExtensionPeer {
+    extension_id: Option<String>,
+    incognito: bool,
+}
 
-impl Callback for ExtensionOriginGuard {
-    fn on_request(self, request: &Request, response: Response) -> Result<Response, ErrorResponse> {
-        if extension_origin_allowed(request) {
-            Ok(response)
-        } else {
-            let mut denied = ErrorResponse::new(Some("extension origin required".into()));
-            *denied.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
-            Err(denied)
+impl Callback for &mut ExtensionPeer {
+    fn on_request(self, request: &Request, mut response: Response) -> Result<Response, ErrorResponse> {
+        // 原生客户端不带 Origin，浏览器连接只接受扩展来源。
+        if let Some(origin) = request.headers().get("origin") {
+            let Some(id) = origin
+                .to_str()
+                .ok()
+                .and_then(|value| value.strip_prefix("chrome-extension://"))
+                .filter(|id| id.len() == 32 && id.bytes().all(|byte| (b'a'..=b'p').contains(&byte)))
+            else {
+                let mut denied = ErrorResponse::new(Some("extension origin required".into()));
+                *denied.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
+                return Err(denied);
+            };
+            self.extension_id = Some(id.to_owned());
         }
+        if let Some(protocol) = request
+            .headers()
+            .get("sec-websocket-protocol")
+            .filter(|value| *value == "incognito")
+        {
+            self.incognito = true;
+            response
+                .headers_mut()
+                .insert("sec-websocket-protocol", protocol.clone());
+        }
+        Ok(response)
     }
 }
 
@@ -352,11 +404,12 @@ async fn accept_loop(listener: TcpListener, state: Arc<ExtensionBridgeWebSocketS
             Ok((stream, _)) => {
                 let state = Arc::clone(&state);
                 tokio::spawn(async move {
-                    let handshake = accept_hdr_async(stream, ExtensionOriginGuard);
+                    let mut peer = ExtensionPeer::default();
+                    let handshake = accept_hdr_async(stream, &mut peer);
                     match tokio::time::timeout(Duration::from_secs(10), handshake).await {
                         Ok(Ok(websocket)) => {
                             let client_id = state.next_client_id.fetch_add(1, Ordering::SeqCst);
-                            handle_client(client_id, websocket, state).await;
+                            handle_client(client_id, peer, websocket, state).await;
                         }
                         Ok(Err(error)) => {
                             eprintln!("[extension-bridge] websocket accept failed: {error}")
@@ -373,20 +426,9 @@ async fn accept_loop(listener: TcpListener, state: Arc<ExtensionBridgeWebSocketS
     }
 }
 
-fn extension_origin_allowed(request: &Request) -> bool {
-    // Native clients have no Origin; browser clients must come from an extension.
-    let Some(origin) = request.headers().get("origin") else {
-        return true;
-    };
-    origin
-        .to_str()
-        .ok()
-        .and_then(|value| value.strip_prefix("chrome-extension://"))
-        .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| (b'a'..=b'p').contains(&byte)))
-}
-
 async fn handle_client<S>(
     client_id: u64,
+    peer: ExtensionPeer,
     websocket: WebSocketStream<S>,
     state: Arc<ExtensionBridgeWebSocketState>,
 ) where
@@ -407,7 +449,7 @@ async fn handle_client<S>(
             break;
         };
         match text_from_message(message) {
-            Ok(Some(text)) => handle_client_text(client_id, &text, &outbound_tx, &state).await,
+            Ok(Some(text)) => handle_client_text(client_id, &peer, &text, &outbound_tx, &state).await,
             Ok(None) => {}
             Err(error) => {
                 eprintln!("[extension-bridge] invalid client message: {error}");
@@ -427,6 +469,7 @@ async fn handle_client<S>(
 
 async fn handle_client_text(
     client_id: u64,
+    peer: &ExtensionPeer,
     text: &str,
     outbound: &mpsc::UnboundedSender<Message>,
     state: &Arc<ExtensionBridgeWebSocketState>,
@@ -478,7 +521,9 @@ async fn handle_client_text(
                 client: ExtensionClient {
                     client_id: id,
                     connection_id: client_id,
+                    incognito: peer.incognito,
                 },
+                extension_id: peer.extension_id.clone(),
                 sender: outbound.clone(),
             });
             let _ = outbound.send(Message::Text(handshake_ack(true, None).into()));

@@ -31,6 +31,7 @@ RUN apt-get -o Acquire::Retries=3 update && apt-get -o Acquire::Retries=3 instal
     && mkdir -p /data /opt/overleaf && chown overleaf:overleaf /data
 COPY --from=build /usr/local/bin/overleaf-service-api /usr/local/bin/
 COPY chrome_extension /opt/overleaf/chrome_extension
+RUN cd /opt/overleaf && python3 -m zipfile -c chrome_extension.zip chrome_extension
 COPY docker/entrypoint.sh docker/chromium.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/chromium.sh
 USER overleaf

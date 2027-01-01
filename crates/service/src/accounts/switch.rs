@@ -130,6 +130,8 @@ pub trait AccountSwitchCommandExecutor {
         None
     }
 
+    fn match_extension_profiles(&self, _profiles: &mut overleaf_browser::ChromeProfileDiscovery) {}
+
     fn for_extension_client(
         &self,
         _client: &ExtensionClient,
@@ -268,6 +270,7 @@ pub async fn execute_account_switch_with_project_migration_controlled_in_store(
             project_migration_executor,
             project_migration_control,
             commit_lock: None,
+            incognito: false,
         },
     )
     .await
@@ -281,6 +284,7 @@ pub(crate) struct AccountSwitchContext<'a> {
     pub project_migration_executor: Option<&'a (dyn ProjectMigrationExecutor + Send + Sync)>,
     pub project_migration_control: Option<&'a (dyn ProjectMigrationControl + Send + Sync)>,
     pub commit_lock: Option<&'a Mutex<()>>,
+    pub incognito: bool,
 }
 
 pub(crate) async fn execute_account_switch_with_commit_lock(
@@ -297,6 +301,7 @@ pub(crate) async fn execute_account_switch_with_commit_lock(
         project_migration_executor,
         project_migration_control,
         commit_lock,
+        incognito,
     } = context;
     let document = store.load().map_err(|error| {
         AccountSwitchExecutionError::Plan(AccountSwitchError::Io {
@@ -385,12 +390,14 @@ pub(crate) async fn execute_account_switch_with_commit_lock(
         ));
     }
     let current_before = plan.current_before.clone();
-    document.current = Some(plan.alias.clone());
-    store.save(&document).map_err(|error| {
-        AccountSwitchExecutionError::Plan(AccountSwitchError::Io {
-            message: error.to_string(),
-        })
-    })?;
+    if !incognito {
+        document.current = Some(plan.alias.clone());
+        store.save(&document).map_err(|error| {
+            AccountSwitchExecutionError::Plan(AccountSwitchError::Io {
+                message: error.to_string(),
+            })
+        })?;
+    }
 
     Ok(AccountSwitchExecutionReport {
         plan: plan.redacted_report(),

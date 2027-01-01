@@ -1,6 +1,6 @@
 import { isPlainObject } from "./tasks/results.js";
 import { checkForUpdatesIfDue } from "./updates.js";
-import { renderSkills } from "./skills.js";
+import { renderSkills, renderSwitchScope } from "./skills.js";
 import { fetchJson, fetchOptionalJson, request } from "./http.js";
 import {
   recordClientRuntimeError,
@@ -70,6 +70,7 @@ import {
   closeAccountWorkbench,
   currentAccountAssistMode,
   openAccountTool,
+  renderAccountWorkbenchHeader,
   setActivePage,
 } from "./workspace.js";
 import { resetRegistrationForm, setRegistrationStatus, syncRegistrationConcurrency, syncRegistrationFormLock, syncRegistrationSource } from "./registration.js";
@@ -77,6 +78,26 @@ import { statusText } from "./format.js";
 
 let refreshWillDetect = false;
 let browserRevision = 0;
+let profileRevision = 0;
+
+async function refreshBrowserProfiles(checkNewProfile = true) {
+  const revision = ++profileRevision;
+  const profiles = browserProfileDiscoverySupported(state.config?.api_capabilities)
+    ? await fetchOptionalJson(endpoints.browserProfiles) : null;
+  if (revision !== profileRevision) return;
+  state.browserProfiles = profiles;
+  renderTopProfile();
+  renderBrowserProfiles(profiles);
+  renderRuntimeHealthStrip(state.config);
+  // 新建档案时，Chrome 可能先连接扩展，数秒后才把档案名写入 Local State。
+  if (checkNewProfile && profiles?.local_state_present && state.config.extension_clients?.some(
+    (client) => client.client_id && !profiles.profiles.some((p) => p.connections?.includes(client.connection_id)),
+  )) {
+    window.setTimeout(() => {
+      if (revision === profileRevision) void refreshBrowserProfiles(false);
+    }, 10000);
+  }
+}
 
 function browserEndpoint(path) {
   if (!state.config?.extension_clients) return path;
@@ -94,7 +115,7 @@ export async function refresh({ detectBrowser = true, refreshSubscriptions = fal
   }
 
   try {
-    const health = await checkServiceHealth();
+    const health = await checkServiceHealth({ refreshing: true });
     if (!health || health.status !== "ok") throw new Error("本地服务未响应，请稍后刷新");
     const config = state.config;
     ensureTaskEventConnection(config && config.api_capabilities);
@@ -109,7 +130,6 @@ export async function refresh({ detectBrowser = true, refreshSubscriptions = fal
       currentAddress,
       tasks,
       taskSummary,
-      browserProfiles,
       tempProfilesPreview,
     ] = await Promise.all([
       fetchJson(browserEndpoint(endpoints.dashboard)),
@@ -121,23 +141,18 @@ export async function refresh({ detectBrowser = true, refreshSubscriptions = fal
       taskSummarySupported(config && config.api_capabilities)
         ? fetchOptionalJson(endpoints.tasksSummary)
         : Promise.resolve(null),
-      browserProfileDiscoverySupported(config && config.api_capabilities)
-        ? fetchOptionalJson(endpoints.browserProfiles)
-        : Promise.resolve(null),
       tempProfilePreviewSupported(config && config.api_capabilities)
         ? fetchOptionalJson(endpoints.tempProfilesPreview)
         : Promise.resolve(null),
+      refreshBrowserProfiles(),
     ]);
 
     state.dashboard = dashboard;
-    state.browserProfiles = browserProfiles;
     state.tempProfilesPreview = tempProfilesPreview;
     state.accounts = Array.isArray(accounts) ? accounts : [];
     if (initialRevision !== browserRevision) applyBrowserIdentity();
     state.selectedAddress = addressSummaryFromSelection(currentAddress);
     renderConfig(state.config);
-    renderTopProfile();
-    renderBrowserProfiles(browserProfiles);
     renderTempProfilePreview(tempProfilesPreview);
     updateTasks(tasks, { updateDashboard: false, suppressAccountRefresh: true });
     state.taskSummary = taskSummary || taskSummaryFromSnapshots(state.tasks);
@@ -886,7 +901,7 @@ export function setRefreshEnabled(enabled) {
 
 let healthRequest = null;
 
-export function checkServiceHealth() {
+export function checkServiceHealth({ refreshing = false } = {}) {
   syncVisibleSecretHints();
   if (healthRequest) return healthRequest;
   // 日志流有独立连接，不能代替普通 HTTP 请求的响应检测。
@@ -900,6 +915,7 @@ export function checkServiceHealth() {
         fetchJson(endpoints.health, 5000), fetchJson(endpoints.config, 5000),
       ]);
       const skillsChanged = JSON.stringify(config.skills) !== JSON.stringify(state.config?.skills);
+      const clientsChanged = JSON.stringify(previousConfig?.extension_clients) !== JSON.stringify(config.extension_clients);
       if (previousTelemetry !== state.config?.telemetry) config.telemetry = state.config.telemetry;
       const previousConnection = selectedExtensionClient()?.connection_id;
       state.config = config;
@@ -907,10 +923,13 @@ export function checkServiceHealth() {
       targetChanged = previousConnection !== selectedExtensionClient()?.connection_id ||
         Boolean(previousConfig?.extension_bridge_connected) !== Boolean(config.extension_bridge_connected);
       renderTelemetry(config);
-      if (skillsChanged) {
-        renderSkills(config);
-        if (!document.getElementById("onboarding-modal").hidden) renderOnboarding(config);
+      if (skillsChanged) renderSkills(config);
+      if (clientsChanged && !refreshing) {
+        renderTopProfile();
+        if (state.dashboard) renderDashboard(state.dashboard, state.taskSummary);
+        void refreshBrowserProfiles();
       }
+      if ((skillsChanged || clientsChanged) && !document.getElementById("onboarding-modal").hidden) renderOnboarding(config);
       renderStatus(health);
       if (health?.status === "ok") checkForUpdatesIfDue();
       return health;
@@ -927,9 +946,6 @@ export function checkServiceHealth() {
         renderTopProfile();
         if (state.accounts.length) renderAccounts(state.accounts);
         renderProfileControls();
-      } else if (JSON.stringify(previousConfig?.extension_clients) !== JSON.stringify(state.config?.extension_clients)) {
-        renderTopProfile();
-        if (state.dashboard) renderDashboard(state.dashboard, state.taskSummary);
       }
       healthRequest = null;
     }
@@ -1002,6 +1018,19 @@ function renderProfileControls() {
 export async function refreshBrowserTarget(detect = true) {
   state.browserTargetRevision++;
   closeMigrationSelection();
+  const incognito = selectedExtensionClient()?.incognito;
+  for (const id of ["account-toolbar-migrate", "switch-migrate"]) {
+    const input = document.getElementById(id);
+    if (incognito) {
+      input.dataset.regular ??= String(input.checked);
+      input.checked = false;
+    } else if (input.hasAttribute("data-regular")) {
+      input.checked = input.dataset.regular === "true";
+      delete input.dataset.regular;
+    }
+  }
+  renderSwitchScope();
+  renderAccountWorkbenchHeader();
   state.browserCurrentAccount = null;
   state.browserCurrentAccountError = "";
   document.getElementById("browser-account-status").textContent = "";

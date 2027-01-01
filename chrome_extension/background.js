@@ -6,6 +6,8 @@
  */
 
 const WS_URL = 'ws://localhost:9876';
+const incognito = chrome.extension.inIncognitoContext;
+const CLIENT_ID_KEY = 'oas_client_id';
 const RECONNECT_INTERVAL = 500; // 500ms快速重连
 const KEEPALIVE_INTERVAL = 15000; // 15秒发送一次心跳
 
@@ -13,44 +15,49 @@ let ws = null;
 let reconnectTimer = null;
 let keepaliveTimer = null;
 let currentSessionId = 'unknown'; // 保存当前的session_id
-let extensionClientId = null; // 每个扩展安装实例的稳定ID，用于Profile静默识别
+let clientIdPromise;
 
 async function getExtensionClientId() {
-  if (extensionClientId) {
-    return extensionClientId;
-  }
+  const stored = await chrome.storage.local.get(CLIENT_ID_KEY);
+  // 普通和无痕窗口共用 storage.local，安装标识只由普通窗口创建。
+  if (stored[CLIENT_ID_KEY] || incognito) return stored[CLIENT_ID_KEY] || null;
 
-  const storageKey = 'oas_client_id';
-  const stored = await chrome.storage.local.get(storageKey);
-  if (stored && stored[storageKey]) {
-    extensionClientId = stored[storageKey];
-    return extensionClientId;
-  }
+  const id = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  await chrome.storage.local.set({ [CLIENT_ID_KEY]: id });
+  return id;
+}
 
-  extensionClientId =
-    (typeof crypto !== 'undefined' && crypto.randomUUID)
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  await chrome.storage.local.set({ [storageKey]: extensionClientId });
-  return extensionClientId;
+if (incognito) {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    const id = changes[CLIENT_ID_KEY]?.newValue;
+    if (area !== 'local' || !id) return;
+    clientIdPromise = Promise.resolve(id);
+    sendHandshake('档案就绪');
+  });
 }
 
 async function sendHandshake(reason) {
-  if (!ws || ws.readyState !== WebSocket.OPEN) {
+  const socket = ws;
+  if (!socket || socket.readyState !== WebSocket.OPEN) {
     return;
   }
 
   try {
-    const clientId = await getExtensionClientId();
+    const clientId = await (clientIdPromise ??= getExtensionClientId());
+    if (!clientId || socket !== ws || socket.readyState !== WebSocket.OPEN) return;
     const handshake = {
       action: 'handshake',
       session_id: currentSessionId,
       client_id: clientId,
       timestamp: Date.now()
     };
-    ws.send(JSON.stringify(handshake));
+    socket.send(JSON.stringify(handshake));
     console.log('已发送握手消息，Session ID:', currentSessionId.substring(0, 8) + '...', reason || '');
   } catch (error) {
+    if (socket === ws) {
+      clientIdPromise = null;
+      socket.close();
+    }
     console.error('发送握手信息失败:', error);
   }
 }
@@ -219,7 +226,7 @@ async function getCookieExpiry() {
 }
 
 // 处理指令
-async function handleCommand(command) {
+async function handleCommand(command, socket) {
   console.log('收到指令:', command.action);
   try {
     let result;
@@ -249,8 +256,8 @@ async function handleCommand(command) {
         break;
     }
 
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ ...result, request_id: command.request_id, action: command.action }));
+    if (socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ ...result, request_id: command.request_id, action: command.action }));
     } else {
       console.error('WebSocket未连接，无法发送响应');
     }
@@ -258,8 +265,8 @@ async function handleCommand(command) {
   } catch (error) {
     console.error('处理指令时出错:', error);
     const result = { success: false, message: error.message };
-    if (command && command.request_id && ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ ...result, request_id: command.request_id, action: command.action }));
+    if (command && command.request_id && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ ...result, request_id: command.request_id, action: command.action }));
     }
     return result;
   }
@@ -275,9 +282,11 @@ function connectWebSocket() {
 
   try {
     console.log('尝试连接WebSocket...');
-    ws = new WebSocket(WS_URL);
+    // 只有能区分无痕窗口的服务才能接受这条连接。
+    const socket = incognito ? new WebSocket(WS_URL, 'incognito') : new WebSocket(WS_URL);
+    ws = socket;
 
-    ws.onopen = async () => {
+    socket.onopen = async () => {
       console.log('WebSocket连接成功');
       // 清除重连定时器
       if (reconnectTimer) {
@@ -315,26 +324,28 @@ function connectWebSocket() {
       }
 
       // 发送握手消息
+      if (socket !== ws) return;
       await sendHandshake('WebSocket连接成功');
 
       // 启动心跳保持连接
-      keepAlive();
+      if (socket === ws) keepAlive();
     };
 
-    ws.onmessage = async (event) => {
+    socket.onmessage = async (event) => {
       try {
         const command = JSON.parse(event.data);
-        await handleCommand(command);
+        await handleCommand(command, socket);
       } catch (error) {
         console.error('处理消息失败:', error);
       }
     };
 
-    ws.onerror = (error) => {
+    socket.onerror = (error) => {
       console.error('WebSocket错误:', error);
     };
 
-    ws.onclose = () => {
+    socket.onclose = () => {
+      if (socket !== ws) return;
       console.log('WebSocket连接关闭，准备重连...');
       ws = null;
       // 清除心跳定时器
@@ -347,7 +358,7 @@ function connectWebSocket() {
         reconnectTimer = setTimeout(() => {
           reconnectTimer = null;
           connectWebSocket();
-        }, RECONNECT_INTERVAL);
+        }, incognito && !socket.protocol ? 5000 : RECONNECT_INTERVAL);
       }
     };
   } catch (error) {
@@ -365,6 +376,7 @@ function connectWebSocket() {
 // 扩展安装时初始化
 chrome.runtime.onInstalled.addListener(() => {
   console.log('Overleaf Account Switcher Bridge 已安装');
+  if (!incognito) clientIdPromise ??= getExtensionClientId();
   connectWebSocket();
 });
 

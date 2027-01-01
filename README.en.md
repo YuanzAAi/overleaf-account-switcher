@@ -170,7 +170,7 @@ Prebuilt packages do not need Rust, Node.js, or a local TeX installation. Use cu
   <img src="docs/images/extension-setup.png" alt="Chrome extension loading and connection checks" width="820">
 </p>
 
-The standalone EXE extracts the extension automatically. ZIP users can load the included `chrome_extension` directory. Use the path displayed by the app. After updating extension files, click **Reload** on Chrome's extensions page.
+The standalone EXE extracts the extension automatically. Portable packages include a `chrome_extension` folder. After an in-place update, restart Chrome or click **Reload** on the extensions page. To switch accounts in Incognito, enable **Allow in Incognito** in the extension's details and select the Incognito window in the top bar.
 
 </details>
 
@@ -217,7 +217,7 @@ docker compose -f docker/compose.yml pull
 docker compose -f docker/compose.yml up -d
 ```
 
-Open `http://127.0.0.1:8765/` in the host's Chrome to use the same workspace as the desktop application. For browser account switching, load the repository's `chrome_extension` in that Chrome profile. It connects through local port `9876`.
+Open `http://127.0.0.1:8765/` in Chrome on the host. To switch accounts, download the extension from the setup guide, unzip it and load the `chrome_extension` directory. To update, replace the files in that directory and reload the extension.
 
 Login and registration tasks use a separate browser inside the container. When reCAPTCHA is required, choose **Open task browser** in the task's waiting area or Settings to complete it. Continue everyday account operations in the Web UI.
 

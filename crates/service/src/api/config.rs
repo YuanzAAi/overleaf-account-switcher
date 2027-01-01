@@ -191,7 +191,7 @@ pub struct TaskLockPolicySpec {
     pub release_on_clear_terminal: bool,
 }
 
-pub(super) fn in_docker() -> bool {
+pub(crate) fn in_docker() -> bool {
     env::var("OVERLEAF_SWITCHER_DEPLOYMENT").as_deref() == Ok("docker")
 }
 

@@ -140,13 +140,12 @@ export function setupTelemetry() {
 }
 
 export function extensionBridgeStatus(config = state.config) {
-  const extensionDir = extensionDirectory(config);
   const configured = Boolean(config && config.extension_bridge_configured);
   const connected = configured && Boolean(config && config.extension_bridge_connected);
   const clients = Number((config && config.extension_bridge_client_count) || 0);
   if (state.serviceHealth === "unavailable") {
-    return { configured, connected: false, clients: 0, label: "扩展桥状态待确认",
-      detail: "本地服务未响应，暂时无法确认扩展连接。", tone: "waiting" };
+    return { configured, connected: false, clients: 0, label: "等待服务连接",
+      detail: "本地服务未响应。", tone: "waiting" };
   }
   if (!configured) {
     return {
@@ -164,7 +163,7 @@ export function extensionBridgeStatus(config = state.config) {
       connected: false,
       clients,
       label: "扩展桥等待连接",
-      detail: `当前没有 Chrome 扩展客户端连接。请加载 ${extensionDir}，然后重新检测连接。`,
+      detail: "请在 Chrome 中加载扩展，然后重新检测连接。",
       tone: "waiting",
     };
   }
@@ -382,8 +381,9 @@ export async function openChromeExtensionsPage() {
     if (typeof desktopOpen === "function") {
       await desktopOpen(profile?.name || null);
     } else {
-      const opened = window.open("chrome://extensions/", "_blank", "noopener,noreferrer");
-      if (!opened) throw new Error("当前环境无法打开 Chrome 扩展管理页");
+      await writeClipboard("chrome://extensions/");
+      showToast({ tone: "success", title: "已复制扩展页地址", message: "请粘贴到 Chrome 地址栏并回车。" });
+      return;
     }
     showToast({
       tone: "success",
@@ -394,8 +394,7 @@ export async function openChromeExtensionsPage() {
     recordClientRuntimeError({ scope: "打开扩展管理页", route: "chrome://extensions/", error });
     showToast({
       tone: "error",
-      title: "打开扩展管理页失败",
-      message: "详细原因已写入运行日志。",
+      title: "请在 Chrome 地址栏输入 chrome://extensions/",
     });
   }
 }
@@ -526,6 +525,17 @@ export function extensionDirectory(config = state.config) {
 export function renderExtensionDirectory(config = state.config) {
   const element = document.getElementById("onboarding-extension-dir");
   if (!element) return;
+  const docker = config?.deployment === "docker";
+  document.getElementById("onboarding-open-extensions").textContent =
+    window.__OVERLEAF_DESKTOP__?.openChromeExtensions ? "打开扩展管理页" : "复制扩展页地址";
+  element.closest(".extension-path-card").hidden = docker;
+  document.getElementById("onboarding-copy-path").hidden = docker;
+  document.getElementById("onboarding-download").hidden = !docker;
+  if (docker) {
+    document.getElementById("onboarding-load-hint").textContent =
+      "下载并解压，加载 chrome_extension 目录。更新时覆盖原目录，再点“重新加载”。";
+    return;
+  }
   const extensionDir = extensionDirectory(config);
   element.textContent = extensionDir || "等待服务读取";
   element.title = extensionDir;
@@ -577,7 +587,7 @@ export function renderRuntimeHealthStrip(config) {
   const service = serviceHealthInfo();
   const items = [
     [service.tone, "本地服务", service.label, ""],
-    [bridgeTone, "扩展桥", state.serviceHealth === "unavailable" ? "待确认" : bridge.connected ? "已连接" : "等待连接", ""],
+    [bridgeTone, "扩展桥", bridge.connected ? "已连接" : "等待连接", ""],
     [profileTone, "Chrome 档案", profileLabel, profileDetail],
     [secretTone, "密钥存储", secretLabel, ""],
     [artifactItems === null ? "warning" : "ready", "文件清理", cleanupLabel, cleanupDetail],
@@ -629,6 +639,7 @@ export function syncBrowserProxyFields() {
 const clientStorageKey = "overleaf-switcher.chrome-clients";
 let selectedClientId = "";
 let automaticClientId = "";
+let privateConnection = null;
 let clientNames = new Map();
 const clientNumbers = new Map();
 
@@ -649,6 +660,8 @@ export function saveSelectedProfile(name) {
 }
 
 function saveClient(client) {
+  privateConnection = client.incognito ? client.connection_id : null;
+  if (client.incognito) return;
   selectedClientId = clientKey(client);
   try {
     window.localStorage.setItem(clientStorageKey, JSON.stringify({
@@ -668,7 +681,8 @@ function recentProfile() {
 
 function selectedChromeProfile() {
   const profiles = discoveredProfiles();
-  return profiles.find((profile) => profile.name === state.selectedProfileName) || recentProfile() || profiles[0];
+  return profiles.find((profile) => profile.name === state.selectedProfileName)
+    || clientProfile(selectedExtensionClient()) || recentProfile() || profiles[0];
 }
 
 function profileLabel(profile) {
@@ -683,9 +697,9 @@ function onlineClients() {
   return state.config?.extension_clients || [];
 }
 
-// 只在首次连接时自动选中。已选的档案离线时，不把换号操作转给其他档案。
+// 短暂断线和关闭窗口都可能使连接列表为空，不能据此从无痕切回普通档案。
 export function updateExtensionSelection() {
-  const clients = onlineClients();
+  const clients = onlineClients().filter((client) => !client.incognito);
   for (const client of clients) {
     const key = clientKey(client);
     if (!clientNumbers.has(key)) clientNumbers.set(key, clientNumbers.size + 1);
@@ -697,9 +711,12 @@ export function updateExtensionSelection() {
 
 export function selectedExtensionClient() {
   const clients = onlineClients();
-  const key = selectedClientId || (clients.length === 1 ? automaticClientId : "");
-  const matching = clients.filter((client) => clientKey(client) === key);
-  return matching.length === 1 ? matching[0] : null;
+  const regular = clients.filter((client) => !client.incognito);
+  if (!privateConnection && !selectedClientId && regular.length !== 1) return null;
+  const match = privateConnection
+    ? clients.find((client) => client.incognito && client.connection_id === privateConnection)
+    : regular.find((client) => clientKey(client) === (selectedClientId || automaticClientId));
+  return match && !duplicateClient(match) ? match : null;
 }
 
 export function extensionTargetReady() {
@@ -711,21 +728,29 @@ export function extensionTarget() {
   return selectedExtensionClient() || undefined;
 }
 
-function clientName(client) {
+function clientProfile(client) {
+  if (!client) return null;
+  const profiles = discoveredProfiles();
+  const local = profiles.find((p) => p.connections?.includes(client.connection_id));
   const saved = clientNames.get(client.client_id);
-  const local = saved?.profile && discoveredProfiles().find((p) => p.name === saved.profile);
-  return local ? profileLabel(local) : saved?.name;
+  return local || profiles.find((p) => p.name === saved?.profile);
 }
 
-function suggestedProfile(client) {
-  return client && clientNumbers.size === 1 && !clientName(client) ? recentProfile() : null;
+function clientName(client) {
+  const saved = clientNames.get(client.client_id);
+  if (saved && !saved.profile) return saved.name;
+  const local = clientProfile(client);
+  return local ? profileLabel(local) : saved?.name;
 }
 
 function clientLabel(client) {
   const name = clientName(client);
+  if (client.incognito) {
+    if (name) return `无痕 · ${name}`;
+    const windows = onlineClients().filter((other) => other.incognito);
+    return windows.length === 1 ? "无痕窗口" : `无痕窗口 ${windows.indexOf(client) + 1}`;
+  }
   if (name) return name;
-  const recent = suggestedProfile(client);
-  if (recent) return `${recent.display_name || recent.name}（待确认）`;
   const alias = client === selectedExtensionClient() && state.browserCurrentAccount?.saved_alias;
   return [`Chrome 档案 ${clientNumbers.get(clientKey(client))}`, alias].filter(Boolean).join(" · ");
 }
@@ -734,7 +759,7 @@ export function profilePlaceholder() {
   if (state.serviceHealth === "unavailable") return "等待服务连接";
   const key = selectedClientId || automaticClientId;
   const clients = onlineClients();
-  if (key && !clients.some((c) => clientKey(c) === key)) {
+  if (key && !privateConnection && !clients.some((c) => !c.incognito && clientKey(c) === key)) {
     if (clients.length) return "档案已离线，请重选";
     return `${clientNames.get(key)?.name || "所选档案"} · 已离线`;
   }
@@ -743,7 +768,8 @@ export function profilePlaceholder() {
 }
 
 function duplicateClient(client) {
-  return onlineClients().some((other) => other !== client && clientKey(other) === clientKey(client));
+  return client.client_id && onlineClients().some((other) => other !== client &&
+    Boolean(other.incognito) === Boolean(client.incognito) && other.client_id === client.client_id);
 }
 
 export function renderTopProfile() {
@@ -763,8 +789,8 @@ export function renderTopProfile() {
     option.disabled = duplicate;
     options.push(option);
   }
-  if (selected?.client_id) {
-    options.push(new Option(clientName(selected) ? "修改档案名称…" : "确认档案名称…", "name"));
+  if (selected?.client_id && !selected.incognito) {
+    options.push(new Option(clientName(selected) ? "修改档案名称…" : "设置档案名称…", "name"));
   }
   select.replaceChildren(...options);
   select.value = selected ? String(selected.connection_id) : "";
@@ -787,11 +813,10 @@ async function nameClient(client) {
   choices.id = "profile-names";
   choices.replaceChildren(...profiles.map((profile) => new Option("", profileLabel(profile))));
   input.setAttribute("list", choices.id);
-  const suggested = suggestedProfile(client);
-  input.value = clientName(client) || (suggested ? profileLabel(suggested) : "");
+  input.value = clientName(client) || "";
   const confirm = showConfirmDialog({
     eyebrow: "Chrome 档案",
-    title: clientName(client) ? "修改档案名称" : "确认档案名称",
+    title: clientName(client) ? "修改档案名称" : "设置档案名称",
     message: state.browserCurrentAccount?.saved_alias
       ? `当前 Overleaf 账号：${state.browserCurrentAccount.saved_alias}`
       : "为当前连接选择或填写一个容易辨认的名称。",
@@ -802,7 +827,7 @@ async function nameClient(client) {
   input.remove();
   choices.remove();
   if (!accepted) return;
-  if (selectedExtensionClient()?.client_id !== client.client_id) {
+  if (selectedExtensionClient()?.connection_id !== client.connection_id) {
     showToast({ tone: "warning", title: "档案连接已变更，请重新确认名称" });
     return;
   }
@@ -821,7 +846,7 @@ export async function handleProfileSelectionChange(event) {
   if (value === "name") {
     const client = selectedExtensionClient();
     renderTopProfile();
-    if (client?.client_id) await nameClient(client);
+    if (client?.client_id && !client.incognito) await nameClient(client);
     return;
   }
   const client = onlineClients().find((c) => String(c.connection_id) === value);
@@ -874,11 +899,13 @@ export function renderBrowserProfiles(discovery) {
     return;
   }
 
+  const client = selectedExtensionClient();
+  const current = clientProfile(client);
   container.innerHTML = profiles
     .map((profile) => {
       const cookieClass = profile.cookie_store_present ? "present" : "missing";
       const cookieText = profile.cookie_store_present ? "Cookie 存储存在" : "缺少 Cookie 存储";
-      const selected = profile.name === clientNames.get(selectedExtensionClient()?.client_id)?.profile;
+      const selected = profile === current;
       return `
         <div class="list-item browser-profile-item">
           <div class="browser-profile-main">
@@ -886,7 +913,7 @@ export function renderBrowserProfiles(discovery) {
             <span class="muted">${escapeHtml(profile.name || "-")} · ${escapeHtml(profile.email || "-")}</span>
           </div>
           <div class="browser-profile-badges" aria-label="档案状态">
-            ${selected ? `<span class="pill present">当前档案</span>` : ""}
+            ${selected ? `<span class="pill present">${client.incognito ? "无痕窗口" : "当前档案"}</span>` : ""}
             <span class="pill ${cookieClass}">${escapeHtml(cookieText)}</span>
           </div>
         </div>

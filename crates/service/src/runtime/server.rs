@@ -177,6 +177,17 @@ fn handle_connection(
         return handle_task_events_connection(&mut stream, method, task_snapshot_feed);
     }
 
+    if method == "GET" && request_path(target) == "/chrome_extension.zip" && crate::api::in_docker() {
+        let archive = state
+            .lock()
+            .map_err(|_| io::Error::other("api state lock poisoned"))?
+            .config.workspace_dir.join("chrome_extension.zip");
+        return match std::fs::read(archive) {
+            Ok(bytes) => write_raw_response(&mut stream, 200, "OK", "application/zip", bytes),
+            Err(_) => write_raw_response(&mut stream, 404, "Not Found", "text/plain", "Not Found"),
+        };
+    }
+
     // Remote release checks must not hold the account/task state lock.
     if request_path(target) == "/runtime/updates" {
         let response = super::updates::response(method);
@@ -565,8 +576,9 @@ fn write_raw_response(
     status_code: u16,
     status_text: &str,
     content_type: &str,
-    body: &str,
+    body: impl AsRef<[u8]>,
 ) -> io::Result<()> {
+    let body = body.as_ref();
     let response = format!(
         "HTTP/1.1 {status_code} {status_text}\r\n\
          Content-Type: {content_type}\r\n\
@@ -576,11 +588,11 @@ fn write_raw_response(
          Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS\r\n\
          Access-Control-Allow-Headers: Accept, Content-Type\r\n\
          Connection: close\r\n\
-         \r\n\
-         {body}",
+         \r\n",
         body.len()
     );
-    stream.write_all(response.as_bytes())
+    stream.write_all(response.as_bytes())?;
+    stream.write_all(body)
 }
 
 fn unix_now() -> i64 {

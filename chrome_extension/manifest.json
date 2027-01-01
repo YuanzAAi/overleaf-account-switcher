@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Overleaf Account Switcher Bridge",
-  "version": "1.0.1",
+  "version": "1.0.2",
+  "incognito": "split",
   "description": "桥接本地 Rust service / GUI 与 Chrome，实现 Overleaf 账号无感切换",
   "permissions": [
     "cookies",
