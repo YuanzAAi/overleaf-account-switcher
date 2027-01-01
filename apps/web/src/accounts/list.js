@@ -494,6 +494,62 @@ export function accountSubscriptionBadge(account, label) {
   return `<span class="account-plan-badge account-plan-badge-${tier}" data-subscription-tier="${tier}" title="订阅套餐：${escapeAttr(text)}" aria-label="订阅套餐：${escapeAttr(text)}">${escapeHtml(text)}</span>`;
 }
 
+const secretExpiryDate = new Intl.DateTimeFormat(undefined, {
+  year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+});
+
+function secretExpiryText(distance) {
+  const expired = distance <= 0;
+  const seconds = Math.abs(distance);
+  const prefix = expired ? "已过期" : "剩余";
+  if (seconds < 3600) return `${prefix}不足 1 小时`;
+  const [size, unit] = seconds >= 86400 ? [86400, "天"] : [3600, "小时"];
+  // 剩余时间与试用天数一致向上取整，过期时间只计已满的部分。
+  return `${prefix} ${(expired ? Math.floor : Math.ceil)(seconds / size)} ${unit}`;
+}
+
+function secretExpiryMarkup(secret, field) {
+  if (!secret?.present || field === "password") return "";
+  const expiry = Number(secret.expiry);
+  const date = new Date(expiry * 1000);
+  if (expiry <= 0 || !Number.isFinite(date.getTime()) || !["valid", "expiring_soon", "expired"].includes(secret.status)) {
+    return secret.status === "expired" ? "，已过期" : "，到期时间未知";
+  }
+  // 本机时钟落后时保留服务端的过期判断，不推算已过期多久。
+  const distance = expiry - Date.now() / 1000;
+  const relative = secret.status === "expired" && distance > 0
+    ? "已过期"
+    : `<span data-secret-expiry="${expiry}">${secretExpiryText(distance)}</span>`;
+  return `，${relative}<span class="secret-token-expiry">到期 ${escapeHtml(secretExpiryDate.format(date))}</span>`;
+}
+
+function syncSecretHint(item) {
+  const hint = item.querySelector("[data-secret-expiry]");
+  if (!hint) return;
+  const distance = Number(hint.dataset.secretExpiry) - Date.now() / 1000;
+  const text = secretExpiryText(distance);
+  if (hint.textContent !== text) hint.textContent = text;
+  const led = item.querySelector(".status-led");
+  if (distance <= 0 && !led.classList.contains("off")) led.className = "status-led off";
+}
+
+export function handleSecretHintEnter(event) {
+  const item = event.target.closest(".secret-token-item");
+  if (!item) return;
+  // 悬停与聚焦落在不同项时，样式只展示最近进入的一项。
+  if (!item.classList.contains("secret-token-recent")) {
+    event.currentTarget.querySelector(".secret-token-recent")?.classList.remove("secret-token-recent");
+    item.classList.add("secret-token-recent");
+  }
+  syncSecretHint(item);
+}
+
+export function syncVisibleSecretHints() {
+  const grid = document.getElementById("account-card-grid");
+  if (!grid?.matches(":hover, :focus-within")) return;
+  grid.querySelectorAll(".secret-token-item:is(:hover, :focus-within)").forEach(syncSecretHint);
+}
+
 export function accountSecretTokenItem(label, secret, ledClass, field, alias) {
   const present = Boolean(secret && secret.present);
   const hint = present ? secret.masked_hint || "已保存" : "未保存";
@@ -501,7 +557,7 @@ export function accountSecretTokenItem(label, secret, ledClass, field, alias) {
   const copyButton = canCopy
     ? `<button class="copy-btn copy-btn-compact" type="button" data-copy-account-secret="true" data-secret-alias="${escapeAttr(alias)}" data-secret-field="${escapeAttr(field)}" aria-label="复制 ${escapeAttr(alias)} 的${escapeAttr(label)}">${iconSvg("copy")}</button>`
     : "";
-  return `<span class="token-item secret-token-item"><span class="status-led ${ledClass}" aria-hidden="true"></span><span class="secret-token-label">${escapeHtml(label)}</span><span class="secret-token-mask">${escapeHtml(hint)}</span>${copyButton}</span>`;
+  return `<span class="token-item secret-token-item"><span class="status-led ${ledClass}" aria-hidden="true"></span><span class="secret-token-label">${escapeHtml(label)}</span><span class="secret-token-mask">${escapeHtml(hint)}${secretExpiryMarkup(secret, field)}</span>${copyButton}</span>`;
 }
 
 export function accountStatusTag(account, liveLabel) {

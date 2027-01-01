@@ -14,6 +14,7 @@ import {
   renderAccountsError,
   renderAccountsLoading,
   syncAccountTaskLocks,
+  syncVisibleSecretHints,
 } from "./accounts/list.js";
 import {
   extensionBridgeConnected,
@@ -866,6 +867,7 @@ export function setRefreshEnabled(enabled) {
 let healthRequest = null;
 
 export function checkServiceHealth() {
+  syncVisibleSecretHints();
   if (healthRequest) return healthRequest;
   // 日志流有独立连接，不能代替普通 HTTP 请求的响应检测。
   healthRequest = (async () => {

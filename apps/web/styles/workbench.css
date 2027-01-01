@@ -404,6 +404,7 @@ summary::-webkit-details-marker {
   background: var(--surface-soft);
 }
 .token-info {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(3, max-content);
   justify-content: space-between;
@@ -413,7 +414,6 @@ summary::-webkit-details-marker {
   border-bottom: 1px dashed var(--line);
 }
 .secret-token-item {
-  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -423,9 +423,12 @@ summary::-webkit-details-marker {
 .secret-token-mask {
   display: none;
   position: absolute;
-  top: calc(100% + 8px);
+  top: 100%;
   left: 0;
   z-index: 20;
+  width: max-content;
+  max-width: 100%;
+  white-space: normal;
   padding: 7px 10px;
   border-radius: 4px;
   border: 1px solid var(--edge);
@@ -434,13 +437,29 @@ summary::-webkit-details-marker {
   box-shadow: var(--shadow);
   font: 11px var(--mono);
 }
+.secret-token-item:nth-child(2) .secret-token-mask {
+  left: 50%;
+  transform: translateX(-50%);
+}
 .secret-token-item:last-child .secret-token-mask {
   left: auto;
   right: 0;
 }
+.secret-token-mask [data-secret-expiry] {
+  display: inline-block;
+}
+.secret-token-expiry {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+}
 .secret-token-item:hover .secret-token-mask,
 .secret-token-item:focus-within .secret-token-mask {
   display: block;
+}
+.account-card-grid:has(.secret-token-recent:is(:hover, :focus-within))
+  .secret-token-item:not(.secret-token-recent) .secret-token-mask {
+  display: none;
 }
 .card-footer {
   display: flex;

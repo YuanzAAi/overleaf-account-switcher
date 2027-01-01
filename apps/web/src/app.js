@@ -95,6 +95,7 @@ import {
   handleAccountSearch,
   handleAccountSelectionChange,
   handleAccountSortChange,
+  handleSecretHintEnter,
   renderAccountViewMode,
   setAccountView,
   syncAccountFilterControls,
@@ -281,9 +282,12 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("browser-proxy-mode").addEventListener("change", syncBrowserProxyFields);
   document.getElementById("accounts-table")?.addEventListener("change", handleAccountSelectionChange);
   document.getElementById("accounts-select-all").addEventListener("change", handleAccountSelectionChange);
-  document.getElementById("account-card-grid").addEventListener("change", handleAccountSelectionChange);
-  document.getElementById("account-card-grid").addEventListener("click", handleAccountCardToolClick);
-  document.getElementById("account-card-grid").addEventListener("click", handleAccountCardSelectionClick);
+  const accountGrid = document.getElementById("account-card-grid");
+  accountGrid.addEventListener("change", handleAccountSelectionChange);
+  accountGrid.addEventListener("click", handleAccountCardToolClick);
+  accountGrid.addEventListener("click", handleAccountCardSelectionClick);
+  accountGrid.addEventListener("mouseover", handleSecretHintEnter);
+  accountGrid.addEventListener("focusin", handleSecretHintEnter);
   document.getElementById("account-search").addEventListener("input", handleAccountSearch);
   document.getElementById("account-search").addEventListener("focus", syncAccountFilterControls);
   document.getElementById("account-search").addEventListener("blur", syncAccountFilterControls);
