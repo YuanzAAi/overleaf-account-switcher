@@ -652,6 +652,13 @@ impl ApiState {
         self.extension_bridge_executor.as_ref()?.extension_clients()
     }
 
+    fn refresh_extension_clients(&mut self) -> Option<Vec<ExtensionClient>> {
+        let clients = self.extension_clients();
+        let online = clients.as_deref().unwrap_or_default();
+        self.browser_accounts.retain(|id, _| online.iter().any(|c| c.connection_id == *id));
+        clients
+    }
+
     fn resolve_extension_client(
         &self,
         requested: Option<&ExtensionClient>,
@@ -685,8 +692,7 @@ impl ApiState {
             self.runtime.browser_account_email = email;
             return;
         };
-        let clients = self.extension_clients().unwrap_or_default();
-        self.browser_accounts.retain(|id, _| clients.iter().any(|c| c.connection_id == *id));
+        let clients = self.refresh_extension_clients().unwrap_or_default();
         if let Some(email) = email.filter(|_| clients.contains(client)) {
             self.browser_accounts.insert(client.connection_id, email);
         } else {

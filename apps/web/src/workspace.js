@@ -301,7 +301,8 @@ export function setupAccountMenus() {
     const scheduleClose = () => scheduleAccountMenuClose(menu);
     menu.addEventListener("mouseenter", openMenu);
     menu.addEventListener("mouseleave", scheduleClose);
-    menu.addEventListener("focusin", openMenu);
+    // 选择档案后焦点回到摘要，不能因此再次展开。
+    if (!menu.matches(".profile-select")) menu.addEventListener("focusin", openMenu);
     menu.addEventListener("focusout", scheduleClose);
     summary.addEventListener("click", (event) => {
       event.preventDefault();
@@ -1325,13 +1326,14 @@ export function handlePageClick(event) {
 
   const compactSelectButton = event.target.closest("[data-compact-select-target][data-compact-select-value]");
   if (compactSelectButton) {
+    // 选项可能在 change 中重绘，须先关闭菜单。
+    closeAccountMenuForElement(compactSelectButton);
     const select = document.getElementById(compactSelectButton.dataset.compactSelectTarget || "");
     if (select) {
       select.value = compactSelectButton.dataset.compactSelectValue || "";
       select.dispatchEvent(new Event("change", { bubbles: true }));
       syncAccountFilterControls();
     }
-    closeAccountMenuForElement(compactSelectButton);
     return;
   }
 

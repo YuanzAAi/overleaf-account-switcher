@@ -18,7 +18,11 @@
       <div class="topbar-controls header-controls">
         <div id="profile-switcher" class="profile-switcher profile-panel">
           <div id="profile-avatar" class="profile-avatar">?</div>
-          <select id="profile-select" class="profile-select" aria-label="选择 Chrome 档案"></select>
+          <details class="compact-select profile-select" data-compact-select-menu="profile">
+            <summary aria-label="选择 Chrome 档案"><span class="profile-name"></span></summary>
+            <select id="profile-select" class="compact-native-select" tabindex="-1" aria-hidden="true"></select>
+            <div class="compact-select-panel" hidden></div>
+          </details>
           <button id="profile-redetect" class="inline-action ui-btn" type="button">重检</button>
           <button id="update-notification" class="inline-action ui-btn" type="button" title="查看应用更新" aria-label="查看应用更新" hidden><span class="status-led" aria-hidden="true"></span>更新</button>
         </div>
@@ -37,7 +41,7 @@
       <div class="confirm-copy">
         <h2 id="telemetry-title" tabindex="-1" autofocus>是否开启产品遥测？</h2>
         <p id="telemetry-description">开启后，MOGA 会向第三方统计服务发送随机安装标识、系统和应用版本、功能使用情况、任务结果、耗时及错误类别。这能帮我们更快解决问题，让常用功能更顺手。</p>
-        <p class="muted">不含账号信息、凭据、项目内容、路径或原始日志。可在「设置运行」随时关闭。</p>
+        <p class="muted">不会自动收集账号信息、凭据、项目内容、路径或原始日志。可在「设置运行」随时关闭。</p>
         <p id="telemetry-error" role="alert" hidden></p>
       </div>
       <div class="modal-actions confirm-actions">
@@ -57,11 +61,20 @@
           <option value="skills">Overleaf Skills</option>
           <option value="performance">运行速度</option>
           <option value="interface">界面与操作</option>
+          <option value="other">其他</option>
         </select>
+        <label for="feedback-description">
+          <span id="feedback-label">具体说明（选填）</span>
+          <span id="feedback-count" aria-hidden="true"></span>
+        </label>
+        <textarea id="feedback-description" name="description" rows="4" maxlength="500" autocomplete="off"
+          aria-describedby="feedback-privacy feedback-error" placeholder="遇到了什么问题？希望怎样改进？"></textarea>
+        <p class="muted" id="feedback-privacy">请勿填写账号、密码、Cookie、令牌或卡号。</p>
         <p class="muted" id="usage-preview"></p>
+        <p id="feedback-error" role="alert" hidden></p>
         <div class="modal-actions">
           <button type="button" id="feedback-cancel">取消</button>
-          <button type="submit">发送反馈</button>
+          <button type="submit" class="ui-btn-primary">发送反馈</button>
         </div>
       </form>
     </dialog>
@@ -174,7 +187,7 @@
             <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></svg>
             <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.99 12.48A8.5 8.5 0 1 1 11.52 3a6.5 6.5 0 0 0 9.47 9.48Z"></path></svg>
           </button>
-          <span class="app-version" title="当前版本">v0.1.1</span>
+          <span class="app-version" title="当前版本"></span>
           <button id="sidebar-toggle" class="icon-btn sidebar-toggle" type="button" aria-label="收起侧边栏" title="收起侧边栏">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M9 4v16"></path><path d="m16 8-4 4 4 4"></path></svg>
           </button>

@@ -64,8 +64,48 @@ body[data-theme="dark"] .logo-icon img {
   flex-shrink: 0;
 }
 .profile-select {
-  max-width: 185px;
+  width: 185px;
+  min-width: 0;
+}
+.profile-select > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+.profile-select > summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin: -3px 2px 0 auto;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  flex: 0 0 auto;
+}
+.profile-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.profile-select .compact-select-panel {
+  grid-template-columns: minmax(0, 1fr);
+  width: max-content;
+  min-width: 100%;
+  max-width: 320px;
+  max-height: min(420px, calc(100dvh - var(--header-height) - 20px));
+  overflow-y: auto;
+}
+.profile-select [data-compact-select-value="name"] {
+  padding-left: 24px;
 }
 #update-notification {
   position: relative;
@@ -345,14 +385,26 @@ dialog.modal {
   margin: auto;
 }
 dialog.modal p + p,
-#usage-preview,
 #telemetry-detail {
   margin-top: 10px;
+}
+#usage-feedback label {
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: baseline;
+  margin: 14px 0 6px;
+}
+#feedback-count {
+  font-variant-numeric: tabular-nums;
+}
+#feedback-privacy {
+  margin-top: 8px;
 }
 #telemetry-title:focus {
   outline: none;
 }
-#telemetry-error {
+#telemetry-error,
+#feedback-error {
   color: var(--red);
 }
 .onboarding-modal {
@@ -862,8 +914,13 @@ dialog.modal p + p,
     flex: 1;
   }
   .profile-select {
-    max-width: none;
+    width: auto;
     flex: 1;
+  }
+  .profile-select .compact-select-panel {
+    right: auto;
+    left: 0;
+    max-width: calc(100vw - 62px);
   }
   .app-shell {
     display: block;

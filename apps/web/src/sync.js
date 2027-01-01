@@ -21,6 +21,7 @@ import {
   extensionTargetReady,
   profilePlaceholder,
   selectedExtensionClient,
+  updateClientProfiles,
   updateExtensionSelection,
   renderBrowserProfiles,
   renderConfig,
@@ -36,6 +37,7 @@ import {
 import {
   browserProfileActions,
   browserProfileDiscoverySupported,
+  renderAccountCapabilityControls,
   renderAccountSwitchCapabilityControls,
   renderBrowserProfileCapabilityControls,
   renderServiceApiRoutes,
@@ -63,6 +65,7 @@ import {
   renderTasks,
   settlePendingAccountOperations,
   syncTaskInputWindowFocus,
+  syncTaskRetryButtons,
   taskHasAction,
   taskAwaitsInput,
 } from "./tasks/list.js";
@@ -86,6 +89,7 @@ async function refreshBrowserProfiles(checkNewProfile = true) {
     ? await fetchOptionalJson(endpoints.browserProfiles) : null;
   if (revision !== profileRevision) return;
   state.browserProfiles = profiles;
+  updateClientProfiles();
   renderTopProfile();
   renderBrowserProfiles(profiles);
   renderRuntimeHealthStrip(state.config);
@@ -909,6 +913,7 @@ export function checkServiceHealth({ refreshing = false } = {}) {
     const previousHealth = state.serviceHealth;
     const previousConfig = state.config;
     let targetChanged = false;
+    let hintChanged = false;
     const previousTelemetry = state.config?.telemetry;
     try {
       const [health, config] = await Promise.all([
@@ -918,8 +923,10 @@ export function checkServiceHealth({ refreshing = false } = {}) {
       const clientsChanged = JSON.stringify(previousConfig?.extension_clients) !== JSON.stringify(config.extension_clients);
       if (previousTelemetry !== state.config?.telemetry) config.telemetry = state.config.telemetry;
       const previousConnection = selectedExtensionClient()?.connection_id;
+      const previousHint = profilePlaceholder();
       state.config = config;
       updateExtensionSelection();
+      hintChanged = previousHint !== profilePlaceholder();
       targetChanged = previousConnection !== selectedExtensionClient()?.connection_id ||
         Boolean(previousConfig?.extension_bridge_connected) !== Boolean(config.extension_bridge_connected);
       renderTelemetry(config);
@@ -942,7 +949,7 @@ export function checkServiceHealth({ refreshing = false } = {}) {
     } finally {
       if (targetChanged) {
         void refreshBrowserTarget(!refreshWillDetect);
-      } else if (previousHealth !== state.serviceHealth) {
+      } else if (hintChanged || previousHealth !== state.serviceHealth) {
         renderTopProfile();
         if (state.accounts.length) renderAccounts(state.accounts);
         renderProfileControls();
@@ -965,6 +972,8 @@ export function startServiceHealthMonitor() {
       void checkServiceHealth();
     }
   });
+  // 切到其他窗口时页面可能仍然可见，返回时不会触发 visibilitychange。
+  window.addEventListener("focus", () => void checkServiceHealth());
   window.setTimeout(poll, 5000);
 }
 
@@ -1012,7 +1021,8 @@ function renderBrowserIdentity() {
 function renderProfileControls() {
   renderAccountSwitchCapabilityControls(state.config?.api_capabilities);
   renderBrowserProfileCapabilityControls(state.config?.api_capabilities);
-  syncAccountTaskLocks();
+  renderAccountCapabilityControls(state.config?.api_capabilities);
+  syncTaskRetryButtons();
 }
 
 export async function refreshBrowserTarget(detect = true) {
@@ -1037,6 +1047,7 @@ export async function refreshBrowserTarget(detect = true) {
   document.getElementById("switch-status").textContent = "";
   document.getElementById("switch-project-preview-result").replaceChildren();
   renderBrowserIdentity();
+  renderExtensionStatus();
   renderBrowserProfiles(state.browserProfiles);
   renderProfileControls();
   if (detect && extensionTargetReady()) await detectCurrentBrowserAccount({ silent: true });

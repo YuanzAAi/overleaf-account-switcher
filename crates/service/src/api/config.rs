@@ -4,6 +4,7 @@ use super::{
     extension_bridge_client_count, ApiState, ServiceApiRouteSpec, HEALTH_PATH, SERVICE_API_ROUTES,
 };
 use crate::runtime::telemetry::{Choice, Telemetry};
+use crate::task_state::contains_sensitive_value;
 use crate::{TaskAvailableAction, TaskOperationKind, TaskUserInputKind};
 use overleaf_browser::{
     detect_chrome_executable, BrowserCleanupPlan, BrowserCleanupStep, BrowserSessionDescriptor,
@@ -251,6 +252,7 @@ enum FeedbackTopic {
     Skills,
     Performance,
     Interface,
+    Other,
 }
 
 #[derive(Deserialize)]
@@ -262,7 +264,11 @@ enum Usage {
     RegistrationSubmitted { count: u16 },
     UpdateChecked { manual: bool, available: Option<bool> },
     ClientError,
-    Feedback { topic: FeedbackTopic },
+    Feedback {
+        topic: FeedbackTopic,
+        #[serde(default)]
+        description: String,
+    },
 }
 
 pub(super) fn record_usage(state: &ApiState, body: &str) -> super::ApiResponse {
@@ -295,17 +301,33 @@ pub(super) fn record_usage(state: &ApiState, body: &str) -> super::ApiResponse {
             "manual": manual, "success": available.is_some(), "available": available,
         })),
         Usage::ClientError => reporter.exception("interface", "client_error"),
-        Usage::Feedback { topic } => reporter.capture("feedback", json!({
-            "topic": topic,
-            "extension_connected": extension_bridge_client_count(state) > 0,
-            "browser_available": state.browser_automation.is_some(),
-        })),
+        Usage::Feedback { topic, description } => {
+            let description = description.trim();
+            if matches!(topic, FeedbackTopic::Other) && description.is_empty() {
+                return json_response(400, &json!({"error": "请填写具体说明。"}));
+            }
+            if description.encode_utf16().count() > 500 {
+                return json_response(400, &json!({"error": "具体说明不能超过 500 个字符。"}));
+            }
+            if contains_sensitive_value(description) {
+                return json_response(400, &json!({"error": "请移除说明中的凭据或卡号后再发送。"}));
+            }
+            let mut properties = json!({
+                "topic": topic,
+                "extension_connected": extension_bridge_client_count(state) > 0,
+                "browser_available": state.browser_automation.is_some(),
+            });
+            if !description.is_empty() {
+                properties["description"] = json!(description);
+            }
+            reporter.capture("feedback", properties)
+        }
     };
     json_response(202, &json!({"queued": queued}))
 }
 
-pub(super) fn config_body(state: &ApiState) -> ServiceConfigBody {
-    let extension_clients = state.extension_clients();
+pub(super) fn config_body(state: &mut ApiState) -> ServiceConfigBody {
+    let extension_clients = state.refresh_extension_clients();
     let bridge_client_count = extension_clients
         .as_ref()
         .map_or_else(|| extension_bridge_client_count(state), Vec::len);

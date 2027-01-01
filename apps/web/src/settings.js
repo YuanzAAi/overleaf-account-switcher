@@ -116,32 +116,78 @@ export function setupTelemetry() {
     currentTarget.textContent = detail.hidden ? "查看说明" : "收起说明";
   });
   const feedback = document.getElementById("usage-feedback");
-  document.getElementById("telemetry-feedback").addEventListener("click", () => {
+  const openFeedback = document.getElementById("telemetry-feedback");
+  const form = feedback.querySelector("form");
+  const { topic, description } = form.elements;
+  const cancel = document.getElementById("feedback-cancel");
+  const submit = form.querySelector('[type="submit"]');
+  const label = document.getElementById("feedback-label");
+  const count = document.getElementById("feedback-count");
+  const error = document.getElementById("feedback-error");
+  const controls = [openFeedback, topic, description, cancel];
+
+  function syncFeedbackForm(clearError = true) {
+    const required = topic.value === "other";
+    description.required = required;
+    label.textContent = required ? "具体说明（必填）" : "具体说明（选填）";
+    count.textContent = `${description.value.length} / ${description.maxLength}`;
+    submit.disabled = cancel.disabled || !topic.value || (required && !description.value.trim());
+    if (clearError) {
+      error.hidden = true;
+      error.textContent = "";
+      description.removeAttribute("aria-invalid");
+    }
+  }
+
+  openFeedback.addEventListener("click", () => {
     const config = state.config;
+    if (!config) return;
     document.getElementById("usage-preview").textContent =
-      `随问题类型发送：MOGA ${config.app_version}、系统与构建信息、随机安装标识、` +
-      `浏览器自动化${config.browser_automation_configured ? "可用" : "不可用"}、扩展${config.extension_bridge_connected ? "已连接" : "未连接"}。不附带日志。`;
-    feedback.querySelector("form").reset();
+      `随反馈发送：MOGA ${config.app_version}、系统与构建信息、随机安装标识、` +
+      `浏览器自动化${config.browser_automation_configured ? "可用" : "不可用"}、扩展连接状态。不附带日志。`;
+    syncFeedbackForm();
     feedback.showModal();
   });
-  document.getElementById("feedback-cancel").addEventListener("click", () => feedback.close());
-  feedback.addEventListener("submit", async (event) => {
+  cancel.addEventListener("click", () => feedback.close());
+  feedback.addEventListener("cancel", (event) => {
+    if (cancel.disabled) event.preventDefault();
+  });
+  feedback.addEventListener("close", () => {
+    form.reset();
+    syncFeedbackForm();
+  });
+  form.addEventListener("input", () => syncFeedbackForm());
+  form.addEventListener("change", () => syncFeedbackForm());
+  form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const topic = new FormData(event.target).get("topic");
-    feedback.close();
+    if (cancel.disabled || submit.disabled) return;
+    const payload = { event: "feedback", topic: topic.value };
+    const text = description.value.trim();
+    if (text) payload.description = text;
+    controls.forEach((control) => { control.disabled = true; });
+    submit.disabled = true;
+    error.hidden = true;
+    error.textContent = "";
+    description.removeAttribute("aria-invalid");
     try {
-      const result = await request(endpoints.usage, { method: "POST", payload: { event: "feedback", topic }, timeoutMs: 5000 });
+      const result = await request(endpoints.usage, { method: "POST", payload, timeoutMs: 5000 });
       if (!result.queued) throw new Error();
+      feedback.close();
       showToast({ tone: "success", title: "反馈已加入发送队列" });
-    } catch {
-      showToast({ tone: "error", title: "反馈未提交，请稍后重试" });
+    } catch (cause) {
+      error.textContent = cause.status === 400 || cause.status === 409 ? cause.message : "反馈未提交，请稍后重试";
+      error.hidden = false;
+      if (cause.status === 400) description.setAttribute("aria-invalid", "true");
+    } finally {
+      controls.forEach((control) => { control.disabled = false; });
+      syncFeedbackForm(false);
     }
   });
 }
 
 export function extensionBridgeStatus(config = state.config) {
   const configured = Boolean(config && config.extension_bridge_configured);
-  const connected = configured && Boolean(config && config.extension_bridge_connected);
+  const connected = configured && Boolean(config.extension_bridge_connected);
   const clients = Number((config && config.extension_bridge_client_count) || 0);
   if (state.serviceHealth === "unavailable") {
     return { configured, connected: false, clients: 0, label: "等待服务连接",
@@ -155,6 +201,16 @@ export function extensionBridgeStatus(config = state.config) {
       label: "扩展桥未配置",
       detail: "账号列表、导入导出和只读状态仍可用；无感换号和当前浏览器账号检测需要 Chrome 扩展桥。",
       tone: "missing",
+    };
+  }
+  if (targetUnavailable()) {
+    return {
+      configured,
+      connected: false,
+      clients,
+      label: "扩展桥未连接",
+      detail: "请在所选 Chrome 档案中启用扩展，或重新选择档案。",
+      tone: "offline",
     };
   }
   if (!connected) {
@@ -188,9 +244,11 @@ export function renderExtensionStatus(config = state.config) {
   });
   const topbarStatus = document.getElementById("extension-bridge-status");
   if (topbarStatus) {
-    const toneClass =
-      status.tone === "present" ? "ui-tag-green" : status.tone === "waiting" ? "ui-tag-orange" : "ui-tag-red";
-    const ledClass = status.tone === "present" ? "on" : status.tone === "waiting" ? "warn" : "off";
+    const [toneClass, ledClass] = {
+      present: ["ui-tag-green", "on"],
+      waiting: ["ui-tag-orange", "warn"],
+      offline: ["", "offline"],
+    }[status.tone] || ["ui-tag-red", "off"];
     topbarStatus.className = `ui-tag ${toneClass}`;
     topbarStatus.innerHTML = `<span class="status-led ${ledClass}" aria-hidden="true"></span>${escapeHtml(status.label)}`;
     topbarStatus.title = status.detail;
@@ -251,7 +309,7 @@ export function resetOnboardingScroll() {
 
 export function onboardingStatusMarkup(config, status = extensionBridgeStatus(config)) {
   const configured = Boolean(config && config.extension_bridge_configured);
-  const connected = Boolean(config && config.extension_bridge_connected);
+  const connected = status.connected;
   const checks = [
     {
       label: "服务配置",
@@ -637,18 +695,20 @@ export function syncBrowserProxyFields() {
 }
 
 const clientStorageKey = "overleaf-switcher.chrome-clients";
-let selectedClientId = "";
+// 普通目标为安装标识或 profile:目录名，无痕目标为连接号。null 表示所选无痕已断开，须重新选择。
+let selectedTarget = "";
 let automaticClientId = "";
-let privateConnection = null;
 let clientNames = new Map();
-const clientNumbers = new Map();
+const clientInfo = new Map();
+let profileMenuMarkup = "";
 
 export function restoreSelectedProfile() {
   try {
     state.selectedProfileName = window.localStorage.getItem(PROFILE_STORAGE_KEY) || "";
     const saved = JSON.parse(window.localStorage.getItem(clientStorageKey) || "{}");
     clientNames = new Map(saved.names);
-    selectedClientId = saved.selected || "";
+    selectedTarget = saved.selected || "";
+    if (saved.profile) clientInfo.set(selectedTarget, { profile: saved.profile, regular: true });
   } catch (_error) {}
 }
 
@@ -659,13 +719,12 @@ export function saveSelectedProfile(name) {
   } catch (_error) {}
 }
 
-function saveClient(client) {
-  privateConnection = client.incognito ? client.connection_id : null;
-  if (client.incognito) return;
-  selectedClientId = clientKey(client);
+// 只在用户选择或命名普通档案时写入，无痕目标不保存。
+function selectTarget(key) {
+  selectedTarget = key;
   try {
     window.localStorage.setItem(clientStorageKey, JSON.stringify({
-      selected: selectedClientId, names: [...clientNames],
+      selected: key, profile: clientInfo.get(key)?.profile, names: [...clientNames],
     }));
   } catch (_error) {}
 }
@@ -681,12 +740,15 @@ function recentProfile() {
 
 function selectedChromeProfile() {
   const profiles = discoveredProfiles();
+  const client = selectedExtensionClient();
   return profiles.find((profile) => profile.name === state.selectedProfileName)
-    || clientProfile(selectedExtensionClient()) || recentProfile() || profiles[0];
+    || (client && keyProfile(clientKey(client))) || recentProfile() || profiles[0];
 }
 
 function profileLabel(profile) {
-  return [profile.display_name || profile.name, profile.email].filter(Boolean).join(" · ");
+  const label = (item) => [item.display_name || item.name, item.email].filter(Boolean).join(" · ");
+  const shared = discoveredProfiles().some((item) => item !== profile && label(item) === label(profile));
+  return shared ? `${label(profile)} · ${profile.name}` : label(profile);
 }
 
 function clientKey(client) {
@@ -697,26 +759,56 @@ function onlineClients() {
   return state.config?.extension_clients || [];
 }
 
-// 短暂断线和关闭窗口都可能使连接列表为空，不能据此从无痕切回普通档案。
+function regularClients() {
+  return onlineClients().filter((client) => !client.incognito);
+}
+
 export function updateExtensionSelection() {
-  const clients = onlineClients().filter((client) => !client.incognito);
+  const clients = onlineClients();
+  // 无痕关闭后不保留其连接号、序号和档案匹配，也不切回普通档案。
+  if (typeof selectedTarget === "number" && !clients.some((client) => client.connection_id === selectedTarget)) {
+    selectedTarget = null;
+  }
+  for (const [key, info] of clientInfo) {
+    if (!info.regular && !clients.some((client) => clientKey(client) === key)) clientInfo.delete(key);
+  }
   for (const client of clients) {
     const key = clientKey(client);
-    if (!clientNumbers.has(key)) clientNumbers.set(key, clientNumbers.size + 1);
+    const info = clientInfo.get(key) || {};
+    info.number ||= 1 + Math.max(0, ...Array.from(clientInfo.values(), (item) => item.number || 0));
+    info.regular ||= Boolean(client.client_id) && !client.incognito;
+    clientInfo.set(key, info);
   }
-  if (!selectedClientId && !automaticClientId && clients.length === 1) {
-    automaticClientId = clientKey(clients[0]);
+  const regular = regularClients();
+  if (selectedTarget === "" && !automaticClientId && regular.length === 1) {
+    automaticClientId = clientKey(regular[0]);
   }
 }
 
+export function updateClientProfiles() {
+  const discovery = state.browserProfiles;
+  if (!discovery?.local_state_present || discovery.error) return;
+  for (const client of onlineClients()) {
+    clientInfo.get(clientKey(client)).profile = discovery.profiles
+      .find((profile) => profile.connections?.includes(client.connection_id))?.name;
+  }
+}
+
+// 未选择时使用唯一的普通连接，有多个普通连接则须由用户选择。
+function currentTarget() {
+  return selectedTarget === "" && regularClients().length < 2 ? automaticClientId : selectedTarget;
+}
+
 export function selectedExtensionClient() {
-  const clients = onlineClients();
-  const regular = clients.filter((client) => !client.incognito);
-  if (!privateConnection && !selectedClientId && regular.length !== 1) return null;
-  const match = privateConnection
-    ? clients.find((client) => client.incognito && client.connection_id === privateConnection)
-    : regular.find((client) => clientKey(client) === (selectedClientId || automaticClientId));
+  const target = currentTarget();
+  const match = onlineClients().find((client) =>
+    target === (client.incognito ? client.connection_id : clientKey(client)));
   return match && !duplicateClient(match) ? match : null;
+}
+
+// 已有目标但没有可用的对应连接。旧服务不区分客户端，不适用此判断。
+function targetUnavailable() {
+  return Boolean(state.config?.extension_clients) && currentTarget() !== "" && !selectedExtensionClient();
 }
 
 export function extensionTargetReady() {
@@ -728,42 +820,56 @@ export function extensionTarget() {
   return selectedExtensionClient() || undefined;
 }
 
-function clientProfile(client) {
-  if (!client) return null;
-  const profiles = discoveredProfiles();
-  const local = profiles.find((p) => p.connections?.includes(client.connection_id));
-  const saved = clientNames.get(client.client_id);
-  return local || profiles.find((p) => p.name === saved?.profile);
+function keyProfile(key) {
+  const name = key.startsWith("profile:") ? key.slice(8)
+    : clientInfo.get(key)?.profile || clientNames.get(key)?.profile;
+  return discoveredProfiles().find((profile) => profile.name === name);
 }
 
-function clientName(client) {
-  const saved = clientNames.get(client.client_id);
-  if (saved && !saved.profile) return saved.name;
-  const local = clientProfile(client);
-  return local ? profileLabel(local) : saved?.name;
+function keyName(key) {
+  const saved = clientNames.get(key);
+  if (saved?.name && !saved.profile) return saved.name;
+  const profile = keyProfile(key);
+  return profile ? profileLabel(profile) : saved?.name;
+}
+
+function offlineProfiles() {
+  if (!state.config?.extension_clients) return [];
+  const online = regularClients().map((client) => keyProfile(clientKey(client)));
+  return discoveredProfiles().filter((profile) => !online.includes(profile));
+}
+
+// 优先使用最近匹配到该档案的安装，重连时可恢复选择。
+function offlineKey(profile) {
+  const known = [...clientInfo].reverse().find(([, info]) => info.regular && info.profile === profile.name);
+  return known ? known[0] : `profile:${profile.name}`;
+}
+
+function selectedOfflineProfile() {
+  const target = currentTarget();
+  const profile = typeof target === "string" && keyProfile(target);
+  return offlineProfiles().includes(profile) ? profile : null;
 }
 
 function clientLabel(client) {
-  const name = clientName(client);
-  if (client.incognito) {
-    if (name) return `无痕 · ${name}`;
-    const windows = onlineClients().filter((other) => other.incognito);
-    return windows.length === 1 ? "无痕窗口" : `无痕窗口 ${windows.indexOf(client) + 1}`;
-  }
-  if (name) return name;
+  const key = clientKey(client);
   const alias = client === selectedExtensionClient() && state.browserCurrentAccount?.saved_alias;
-  return [`Chrome 档案 ${clientNumbers.get(clientKey(client))}`, alias].filter(Boolean).join(" · ");
+  const name = keyName(key)
+    || [`Chrome 档案 ${clientInfo.get(key)?.number}`, alias].filter(Boolean).join(" · ");
+  return client.incognito ? `无痕 · ${name}` : name;
 }
 
 export function profilePlaceholder() {
   if (state.serviceHealth === "unavailable") return "等待服务连接";
-  const key = selectedClientId || automaticClientId;
   const clients = onlineClients();
-  if (key && !privateConnection && !clients.some((c) => !c.incognito && clientKey(c) === key)) {
-    if (clients.length) return "档案已离线，请重选";
-    return `${clientNames.get(key)?.name || "所选档案"} · 已离线`;
+  const target = currentTarget();
+  if (target === null) return "请选择 Chrome 档案";
+  const unavailable = targetUnavailable();
+  if (unavailable && (!clients.length || selectedOfflineProfile())) {
+    return `${keyName(target) || "所选档案"} · 未连接`;
   }
   if (clients.length && clients.every(duplicateClient)) return "档案标识重复";
+  if (unavailable) return "档案连接已变更，请重选";
   return extensionBridgeConnected() ? "请选择 Chrome 档案" : "等待扩展连接";
 }
 
@@ -772,32 +878,94 @@ function duplicateClient(client) {
     Boolean(other.incognito) === Boolean(client.incognito) && other.client_id === client.client_id);
 }
 
+function selectedValue() {
+  const client = selectedExtensionClient();
+  if (client) return String(client.connection_id);
+  const profile = selectedOfflineProfile();
+  return profile ? `profile:${profile.name}` : "";
+}
+
+// 已连接的在前，其余按档案顺序排列。无痕紧跟所属的普通档案。
+function profileItems() {
+  const profiles = discoveredProfiles();
+  const online = onlineClients().map((client) => {
+    const key = clientKey(client);
+    const index = profiles.indexOf(keyProfile(key));
+    const duplicate = Boolean(duplicateClient(client));
+    return {
+      value: String(client.connection_id),
+      label: duplicate ? "档案标识重复" : clientLabel(client),
+      connected: state.serviceHealth !== "unavailable" && !duplicate,
+      disabled: duplicate,
+      order: (index < 0 ? profiles.length + (clientInfo.get(key)?.number || 0) : index) + (client.incognito ? 0.5 : 0),
+    };
+  });
+  const offline = offlineProfiles().map((profile) => ({
+    value: `profile:${profile.name}`,
+    label: keyName(offlineKey(profile)),
+    connected: false,
+    order: profiles.indexOf(profile),
+  }));
+  return [...online, ...offline].sort((a, b) => b.connected - a.connected || a.order - b.order);
+}
+
 export function renderTopProfile() {
   const select = document.getElementById("profile-select");
+  const menu = select.closest(".compact-select");
+  const summary = menu.querySelector("summary");
+  const panel = menu.querySelector(".compact-select-panel");
   const avatar = document.getElementById("profile-avatar");
-  const clients = onlineClients();
   const selected = selectedExtensionClient();
-  const options = [];
-  if (!selected) {
-    const placeholder = new Option(profilePlaceholder(), "");
-    placeholder.disabled = true;
-    options.push(placeholder);
-  }
-  for (const client of clients) {
-    const duplicate = duplicateClient(client);
-    const option = new Option(duplicate ? "档案标识重复" : clientLabel(client), client.connection_id);
-    option.disabled = duplicate;
-    options.push(option);
-  }
+  const value = selectedValue();
+  const items = profileItems();
+  const current = items.find((item) => item.value === value);
+  const label = current?.label || profilePlaceholder();
   if (selected?.client_id && !selected.incognito) {
-    options.push(new Option(clientName(selected) ? "修改档案名称…" : "设置档案名称…", "name"));
+    items.push({ value: "name", label: keyName(clientKey(selected)) ? "修改档案名称…" : "设置档案名称…" });
   }
-  select.replaceChildren(...options);
-  select.value = selected ? String(selected.connection_id) : "";
-  select.disabled = !clients.length || state.serviceHealth === "unavailable";
-  select.title = select.selectedOptions[0]?.text || "";
-  avatar.textContent = selected ? [...select.title][0].toUpperCase() : "?";
-  avatar.title = select.title;
+  const markup = items.map((item) => `
+    <button type="button" data-compact-select-target="profile-select" data-compact-select-value="${escapeAttr(item.value)}"
+      aria-pressed="${item === current}" title="${escapeAttr(item.label)}" ${item.disabled ? "disabled" : ""}>
+      ${item.value === "name" ? "" : `<span class="status-led ${item.connected ? "on" : "offline"}" role="img" aria-label="${item.connected ? "已连接" : "未连接"}"></span>`}
+      <span class="profile-name">${escapeHtml(item.label)}</span>
+    </button>`).join("");
+  if (markup !== profileMenuMarkup) {
+    const focused = panel.contains(document.activeElement) && document.activeElement.dataset.compactSelectValue;
+    select.replaceChildren(...items.map((item) => new Option(item.label, item.value)));
+    panel.innerHTML = profileMenuMarkup = markup;
+    panel.hidden = !items.length;
+    if (focused) {
+      const button = panel.querySelector(`[data-compact-select-value="${CSS.escape(focused)}"]:enabled`);
+      (button || summary).focus({ preventScroll: true });
+    }
+  }
+  select.value = value;
+  summary.querySelector(".profile-name").textContent = label;
+  summary.title = label;
+  summary.setAttribute("aria-label", `Chrome 档案：${label}`);
+  avatar.textContent = current ? [...label][0].toUpperCase() : "?";
+  avatar.title = label;
+}
+
+// 方向键展开菜单并移动选项，Escape 关闭菜单并把焦点留在档案框上。
+export function handleProfileMenuKeydown(event) {
+  const menu = event.currentTarget;
+  if (event.key === "Escape" && menu.open) {
+    event.preventDefault();
+    menu.open = false;
+    menu.querySelector("summary").focus({ preventScroll: true });
+    return;
+  }
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  const buttons = [...menu.querySelectorAll(".compact-select-panel button:enabled")];
+  if (!step || !buttons.length) return;
+  event.preventDefault();
+  menu.open = true;
+  const index = buttons.indexOf(document.activeElement);
+  const next = index < 0
+    ? buttons.find((button) => button.getAttribute("aria-pressed") === "true") || buttons[0]
+    : buttons[index + step];
+  next?.focus();
 }
 
 async function nameClient(client) {
@@ -813,10 +981,11 @@ async function nameClient(client) {
   choices.id = "profile-names";
   choices.replaceChildren(...profiles.map((profile) => new Option("", profileLabel(profile))));
   input.setAttribute("list", choices.id);
-  input.value = clientName(client) || "";
+  const currentName = keyName(clientKey(client));
+  input.value = currentName || "";
   const confirm = showConfirmDialog({
     eyebrow: "Chrome 档案",
-    title: clientName(client) ? "修改档案名称" : "设置档案名称",
+    title: currentName ? "修改档案名称" : "设置档案名称",
     message: state.browserCurrentAccount?.saved_alias
       ? `当前 Overleaf 账号：${state.browserCurrentAccount.saved_alias}`
       : "为当前连接选择或填写一个容易辨认的名称。",
@@ -835,7 +1004,7 @@ async function nameClient(client) {
   const local = profiles.find((profile) => profileLabel(profile) === name);
   if (name) clientNames.set(client.client_id, { name: local?.display_name || name, profile: local?.name });
   else clientNames.delete(client.client_id);
-  saveClient(client);
+  selectTarget(client.client_id);
   renderTopProfile();
   renderBrowserProfiles(state.browserProfiles);
   renderRuntimeHealthStrip(state.config);
@@ -843,15 +1012,34 @@ async function nameClient(client) {
 
 export async function handleProfileSelectionChange(event) {
   const value = event.target.value;
+  const summary = event.target.closest("details").querySelector("summary");
+  summary.focus({ preventScroll: true });
   if (value === "name") {
     const client = selectedExtensionClient();
     renderTopProfile();
     if (client?.client_id && !client.incognito) await nameClient(client);
+    summary.focus({ preventScroll: true });
+    return;
+  }
+  if (!value) return;
+  if (value === selectedValue()) {
+    // 重选当前项只确认选择，不重复检测账号。
+    const target = currentTarget();
+    if (typeof target === "string") selectTarget(target);
     return;
   }
   const client = onlineClients().find((c) => String(c.connection_id) === value);
-  if (!client) return;
-  saveClient(client);
+  const profile = offlineProfiles().find((p) => `profile:${p.name}` === value);
+  if (client?.incognito) {
+    selectedTarget = client.connection_id;
+  } else if (client) {
+    selectTarget(clientKey(client));
+  } else if (profile) {
+    selectTarget(offlineKey(profile));
+    saveSelectedProfile(profile.name);
+  } else {
+    return;
+  }
   await refreshBrowserTarget();
 }
 
@@ -900,7 +1088,7 @@ export function renderBrowserProfiles(discovery) {
   }
 
   const client = selectedExtensionClient();
-  const current = clientProfile(client);
+  const current = client && keyProfile(clientKey(client));
   container.innerHTML = profiles
     .map((profile) => {
       const cookieClass = profile.cookie_store_present ? "present" : "missing";

@@ -1704,6 +1704,60 @@ fn normalize_text_key(key: &str) -> String {
     .replace('-', "_")
 }
 
+pub(crate) fn contains_sensitive_value(text: &str) -> bool {
+    let normalized = text.replace(['：', '＝'], ":");
+    if normalized.lines().any(contains_credential) {
+        return true;
+    }
+    text.split(|c: char| !c.is_ascii_digit() && !c.is_whitespace() && c != '-')
+        .filter(|run| run.len() >= 13)
+        .any(contains_grouped_card_number)
+}
+
+fn contains_credential(line: &str) -> bool {
+    let mut previous = "";
+    let mut parts = line.split_whitespace().peekable();
+    while let Some(part) = parts.next() {
+        let bare_key = is_sensitive_bare_text_key(previous) || previous == "密码";
+        let bare_value = parts.peek().is_none()
+            || part.bytes().any(|c| c.is_ascii_digit() || c.is_ascii_punctuation());
+        if (bare_key && bare_value)
+            || (is_sensitive_assignment_text_key(previous) && part.starts_with([':', '=']))
+            || part.starts_with("密码:")
+            || part.starts_with("密码=")
+            || sanitize_sensitive_assignment_token(part).is_some()
+            || part.split(|c: char| !c.is_ascii()).any(looks_like_secret_text_token)
+        {
+            return true;
+        }
+        previous = part;
+    }
+
+    false
+}
+
+// 从每组数字开始检查，避免把前后的日期算进卡号。
+fn contains_grouped_card_number(run: &str) -> bool {
+    let groups: Vec<_> = run
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut digits = String::new();
+    for start in 0..groups.len() {
+        digits.clear();
+        for group in &groups[start..] {
+            digits.push_str(group);
+            if digits.len() > 19 {
+                break;
+            }
+            if digits.len() >= 13 && looks_like_payment_card_number(&digits) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn looks_like_secret_text_token(token: &str) -> bool {
     let trimmed = token.trim_matches(|character: char| {
         !character.is_ascii_alphanumeric() && character != '_' && character != '='

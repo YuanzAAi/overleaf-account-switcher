@@ -30,7 +30,7 @@ import {
   syncToolbarMigrationOption,
   toggleUiTheme,
 } from "./workspace.js";
-import { detectBrowserAccount, refresh, startServiceHealthMonitor } from "./sync.js";
+import { checkServiceHealth, detectBrowserAccount, refresh, startServiceHealthMonitor } from "./sync.js";
 import {
   checkExtensionConnection,
   cleanupRuntimeArtifacts,
@@ -38,6 +38,7 @@ import {
   copyExtensionDirectory,
   dismissOnboardingForSession,
   dismissOnboardingPermanently,
+  handleProfileMenuKeydown,
   handleProfileSelectionChange,
   openChromeExtensionsPage,
   refreshProfileAndBridge,
@@ -229,7 +230,13 @@ document.addEventListener("DOMContentLoaded", () => {
   setupAccountMenus();
   setupSidebarToggle();
   document.getElementById("refresh-button").addEventListener("click", () => refresh({ refreshSubscriptions: true }));
-  document.getElementById("profile-select").addEventListener("change", handleProfileSelectionChange);
+  const profileSelect = document.getElementById("profile-select");
+  profileSelect.addEventListener("change", handleProfileSelectionChange);
+  const profileMenu = profileSelect.closest("details");
+  profileMenu.addEventListener("keydown", handleProfileMenuKeydown);
+  profileMenu.addEventListener("toggle", () => {
+    if (profileMenu.open) void checkServiceHealth();
+  });
   document.getElementById("install-profile").addEventListener("change", (event) => saveSelectedProfile(event.target.value));
   document.getElementById("theme-toggle")?.addEventListener("click", toggleUiTheme);
   document.getElementById("profile-redetect").addEventListener("click", refreshProfileAndBridge);

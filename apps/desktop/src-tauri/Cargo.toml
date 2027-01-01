@@ -1,6 +1,6 @@
 [package]
 name = "overleaf-desktop"
-version = "0.3.3"
+version = "0.3.4"
 description = "Native desktop shell for Overleaf Account Switcher"
 authors = ["YuanzAAi"]
 license.workspace = true

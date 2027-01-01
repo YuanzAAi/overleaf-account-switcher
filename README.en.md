@@ -275,7 +275,7 @@ Owned projects are copied to the target account. Shared projects are rejoined wh
 
 ### How do I turn off telemetry?
 
-Choose on first launch or turn it off at any time under **Settings → Product telemetry**. When enabled, MOGA sends a random installation ID, platform and app version, feature usage, task outcomes, durations, and error categories to a third-party analytics service. It excludes account details, credentials, project content, paths, and raw logs. Standalone Overleaf Skills sends no telemetry.
+Choose on first launch or turn it off at any time under **Settings → Product telemetry**. When enabled, MOGA sends a random installation ID, platform and app version, feature usage, task outcomes, durations, and error categories to a third-party analytics service. Automatic telemetry excludes account details, credentials, project content, paths, and raw logs. MOGA sends your selected topic and any description you enter only when you click **Send feedback**. Standalone Overleaf Skills sends no telemetry.
 
 ### Where are accounts and credentials stored?
 

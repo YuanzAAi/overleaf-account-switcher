@@ -1029,7 +1029,8 @@ export function beginActionButtonBusy(button, label = "处理中") {
 
 export function restoreActionButtonBusy(button, snapshot) {
   button.disabled = Boolean(snapshot && snapshot.disabled) ||
-    (button.id === "switch-execute" && !extensionTargetReady());
+    (button.id === "switch-execute" && !extensionTargetReady()) ||
+    (accountBulkActionNeedsBridge(button.dataset.accountBulkAction) && !extensionBridgeConnected());
   button.classList.remove("busy");
   if (snapshot && snapshot.ariaBusy === null) {
     button.removeAttribute("aria-busy");

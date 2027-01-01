@@ -465,7 +465,7 @@ body[data-theme] .account-primary-switch.active {
   color: var(--action-selected-ink);
   border-color: var(--line);
 }
-body[data-theme] :is(.topbar-controls button, .sidebar-footer button, .account-add-trigger) {
+body[data-theme] :is(.topbar-controls > button, .profile-switcher > button, .sidebar-footer button, .account-add-trigger) {
   background: var(--control-fill);
   color: var(--control-ink);
   border-color: var(--control-edge);
@@ -473,7 +473,7 @@ body[data-theme] :is(.topbar-controls button, .sidebar-footer button, .account-a
   font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   font-weight: 500;
 }
-body[data-theme] :is(.topbar-controls button, .sidebar-footer button, .account-add-trigger):is(:hover, :focus-visible, :active) {
+body[data-theme] :is(.topbar-controls > button, .profile-switcher > button, .sidebar-footer button, .account-add-trigger):is(:hover, :focus-visible, :active) {
   background: var(--interaction-fill);
   color: var(--interaction-ink);
   border-color: var(--interaction-border);
@@ -564,6 +564,9 @@ body[data-theme] :is(.topbar-controls button, .sidebar-footer button, .account-a
 }
 .status-led.warn {
   background: var(--orange);
+}
+.status-led.offline {
+  background: var(--muted);
 }
 .spinning svg {
   animation: spin 1s linear infinite;

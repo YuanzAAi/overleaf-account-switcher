@@ -189,6 +189,7 @@ export function renderTasks(tasks) {
   if (clientLogIndex < clientLogs.length) blocks.push(runtimeClientLogBlock(clientLogs.slice(clientLogIndex)));
   for (const task of runningProgressTasks) blocks.push(runtimeTaskLogBlock(task, activeRegistrationBatches));
   list.innerHTML = blocks.join("");
+  syncTaskRetryButtons();
   list.querySelectorAll("[data-task-input-form]").forEach((form) => {
     const key = `${form.dataset.taskInputForm}:${form.dataset.taskInputKind}`;
     const values = inputValues.get(key);
@@ -230,8 +231,15 @@ export function focusLatestRetryableTask() {
   state.runtimeLogStickToBottom = false;
   applyRuntimeLogCollapsed(false, { persist: true });
   const block = document.querySelector(`[data-task-id="${CSS.escape(task.task_id)}"]`);
-  block?.querySelector(".runtime-line-primary")?.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
-  block?.querySelector("[data-task-retry]")?.focus({ preventScroll: true });
+  const line = block?.querySelector(".runtime-line-primary");
+  line?.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+  const retry = block?.querySelector("[data-task-retry]:enabled");
+  if (!retry && line) {
+    // 重试按钮禁用时无法聚焦，改为临时聚焦该条记录。
+    line.tabIndex = -1;
+    line.addEventListener("blur", () => line.removeAttribute("tabindex"), { once: true });
+  }
+  (retry || line)?.focus({ preventScroll: true });
 }
 
 export function orderRuntimeTasks(tasks) {
@@ -293,6 +301,31 @@ export function runtimeClientLogBlock(logs) {
   `;
 }
 
+function retryNeedsExtension(task) {
+  return ["account_switch_execute", "account_switch_project_preview", "browser_current_account"]
+    .includes(task?.retry_descriptor?.operation_kind);
+}
+
+// 按任务编号记录重试进度，日志重绘后按钮仍保持禁用。
+const retryStatuses = new Map();
+
+function setRetryStatus(taskId, status) {
+  if (status) retryStatuses.set(taskId, status);
+  else retryStatuses.delete(taskId);
+  syncTaskRetryButtons();
+}
+
+export function syncTaskRetryButtons() {
+  const targetReady = extensionTargetReady();
+  document.querySelectorAll("#tasks-list [data-task-retry]").forEach((button) => {
+    const status = retryStatuses.get(button.dataset.taskRetry);
+    const unavailable = !targetReady && button.hasAttribute("data-retry-extension");
+    button.disabled = Boolean(status) || unavailable;
+    button.textContent = status || "重试";
+    button.title = unavailable ? profilePlaceholder() : "";
+  });
+}
+
 export function runtimeTaskLogBlock(task, activeRegistrationBatches = new Set()) {
   const phase = task.resolved_by ? "resolved" : task.phase || "unknown";
   const level = task.resolved_by ? "已恢复" : task.failure_kind || phase;
@@ -303,7 +336,7 @@ export function runtimeTaskLogBlock(task, activeRegistrationBatches = new Set())
       : "";
   const actions = [
     taskCanRetry(task)
-      ? `<button class="inline-action" type="button" data-task-retry="${escapeHtml(task.task_id)}">重试</button>`
+      ? `<button class="inline-action" type="button" data-task-retry="${escapeHtml(task.task_id)}" ${retryNeedsExtension(task) ? "data-retry-extension" : ""}>重试</button>`
       : "",
     taskCanCancel(task)
       ? `<button class="inline-action danger-action" type="button" data-task-cancel="${escapeHtml(task.task_id)}">取消</button>`
@@ -1115,14 +1148,13 @@ export async function cancelTask(button) {
 
 export async function retryTask(button) {
   const taskId = button.dataset.taskRetry;
-  if (!taskId || button.disabled) return;
+  if (!taskId || button.disabled || retryStatuses.has(taskId)) return;
 
   const task = (Array.isArray(state.tasks) ? state.tasks : []).find(
     (item) => item && item.task_id === taskId,
   );
   const descriptor = task && task.retry_descriptor;
-  const needsProfile = ["account_switch_execute", "account_switch_project_preview", "browser_current_account"]
-    .includes(descriptor?.operation_kind);
+  const needsProfile = retryNeedsExtension(task);
   if (needsProfile && !extensionTargetReady()) {
     showToast({ tone: "warning", title: profilePlaceholder() });
     return;
@@ -1148,9 +1180,7 @@ export async function retryTask(button) {
     }
   }
 
-  const originalText = button.textContent;
-  button.disabled = true;
-  button.textContent = "重试中";
+  setRetryStatus(taskId, "重试中");
 
   try {
     if (needsProfile && !extensionTargetReady()) throw new Error(profilePlaceholder());
@@ -1161,14 +1191,12 @@ export async function retryTask(button) {
       confirm_replay: Boolean(requiresConfirmation),
     });
     await refresh();
+    setRetryStatus(taskId);
     showToast({ tone: "success", title: "任务已提交重试", message: taskId });
   } catch (error) {
-    button.textContent = "失败";
+    setRetryStatus(taskId, "失败");
     recordClientRuntimeError({ scope: "重试任务", route: endpoints.taskRetry, error });
-    window.setTimeout(() => {
-      button.disabled = false;
-      button.textContent = originalText;
-    }, 1600);
+    window.setTimeout(() => setRetryStatus(taskId), 1600);
     const detail = needsProfile && error.status === 409 ? error.message : "详细原因已写入运行日志。";
     showToast({ tone: "error", title: "任务重试失败", message: detail });
   }
