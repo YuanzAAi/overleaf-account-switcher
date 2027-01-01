@@ -448,11 +448,6 @@ summary::-webkit-details-marker {
 .secret-token-mask [data-secret-expiry] {
   display: inline-block;
 }
-.secret-token-expiry {
-  display: block;
-  margin-top: 3px;
-  color: var(--muted);
-}
 .secret-token-item:hover .secret-token-mask,
 .secret-token-item:focus-within .secret-token-mask {
   display: block;

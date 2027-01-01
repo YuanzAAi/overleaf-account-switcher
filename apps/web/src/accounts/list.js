@@ -494,10 +494,6 @@ export function accountSubscriptionBadge(account, label) {
   return `<span class="account-plan-badge account-plan-badge-${tier}" data-subscription-tier="${tier}" title="订阅套餐：${escapeAttr(text)}" aria-label="订阅套餐：${escapeAttr(text)}">${escapeHtml(text)}</span>`;
 }
 
-const secretExpiryDate = new Intl.DateTimeFormat(undefined, {
-  year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
-});
-
 function secretExpiryText(distance) {
   const expired = distance <= 0;
   const seconds = Math.abs(distance);
@@ -517,10 +513,8 @@ function secretExpiryMarkup(secret, field) {
   }
   // 本机时钟落后时保留服务端的过期判断，不推算已过期多久。
   const distance = expiry - Date.now() / 1000;
-  const relative = secret.status === "expired" && distance > 0
-    ? "已过期"
-    : `<span data-secret-expiry="${expiry}">${secretExpiryText(distance)}</span>`;
-  return `，${relative}<span class="secret-token-expiry">到期 ${escapeHtml(secretExpiryDate.format(date))}</span>`;
+  if (secret.status === "expired" && distance > 0) return "，已过期";
+  return `，<span data-secret-expiry="${expiry}">${secretExpiryText(distance)}</span>`;
 }
 
 function syncSecretHint(item) {
