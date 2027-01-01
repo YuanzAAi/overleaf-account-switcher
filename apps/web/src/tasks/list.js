@@ -34,10 +34,12 @@ import { resolveDesktopFocusMainWindow, taskBrowserUrl } from "../bridge.js";
 import { iconSvg } from "../icons.js";
 import { clearAccountSelection, restoreActionButtonBusy } from "../accounts/list.js";
 import { fetchJson } from "../http.js";
+import { extensionTargetReady, profilePlaceholder, selectedExtensionClient } from "../settings.js";
 import { postJson, refresh, updateTasks } from "../sync.js";
 
 export function renderDashboard(summary, taskSummary) {
   const taskText = taskDashboardText(taskSummary);
+  const clientCount = state.config?.extension_clients?.length ?? summary.extension_client_count;
   const metrics = [
     { label: "账号", value: summary.account_count, tone: "count" },
     { label: "Pro 账号", value: summary.pro_account_count, tone: "count" },
@@ -46,7 +48,7 @@ export function renderDashboard(summary, taskSummary) {
     { label: "缺少 Git 令牌", value: summary.git_token_missing_count, tone: "count" },
     {
       label: "扩展",
-      value: state.serviceHealth === "unavailable" ? "待确认" : summary.extension_connected ? `${summary.extension_client_count || 0} 个已连接` : "离线",
+      value: state.serviceHealth === "unavailable" ? "待确认" : clientCount ? `${clientCount} 个已连接` : "离线",
       tone: "bridge",
     },
     { label: "浏览器账号", value: summary.browser_account_email || "-", tone: "identity" },
@@ -1119,13 +1121,24 @@ export async function retryTask(button) {
     (item) => item && item.task_id === taskId,
   );
   const descriptor = task && task.retry_descriptor;
+  const needsProfile = ["account_switch_execute", "account_switch_project_preview", "browser_current_account"]
+    .includes(descriptor?.operation_kind);
+  if (needsProfile && !extensionTargetReady()) {
+    showToast({ tone: "warning", title: profilePlaceholder() });
+    return;
+  }
   const requiresConfirmation = descriptor && descriptor.replay_safety === "requires_confirmation";
   if (requiresConfirmation) {
+    const switching = descriptor.operation_kind === "account_switch_execute";
     const confirmed = await showConfirmDialog({
       eyebrow: "任务重试",
       title: "确认重试任务",
-      message: "这个任务的重试可能会打开浏览器窗口、刷新 Cookie 或生成新的 Git 令牌。",
-      points: [taskId ? `任务 ID：${taskId}` : "", "重试前请确认当前账号选择和浏览器状态符合预期。"],
+      message: switching
+        ? `在原 Chrome 档案中重新切换到 ${descriptor.aliases[0]}？`
+        : "这个任务的重试可能会打开浏览器窗口、刷新 Cookie 或生成新的 Git 令牌。",
+      points: switching
+        ? (descriptor.payload?.migrate_projects ? ["请先核对目标账号中已迁移的项目。"] : [])
+        : [taskId ? `任务 ID：${taskId}` : "", "重试前请确认当前账号选择和浏览器状态符合预期。"],
       confirmText: "确认重试",
       tone: "warning",
     });
@@ -1140,8 +1153,10 @@ export async function retryTask(button) {
   button.textContent = "重试中";
 
   try {
+    if (needsProfile && !extensionTargetReady()) throw new Error(profilePlaceholder());
     await postJson(endpoints.taskRetry, {
       task_id: taskId,
+      extension_client: needsProfile ? selectedExtensionClient() : undefined,
       new_task_id: makeTaskId("retry", taskId),
       confirm_replay: Boolean(requiresConfirmation),
     });
@@ -1154,7 +1169,8 @@ export async function retryTask(button) {
       button.disabled = false;
       button.textContent = originalText;
     }, 1600);
-    showToast({ tone: "error", title: "任务重试失败", message: "详细原因已写入运行日志。" });
+    const detail = needsProfile && error.status === 409 ? error.message : "详细原因已写入运行日志。";
+    showToast({ tone: "error", title: "任务重试失败", message: detail });
   }
 }
 

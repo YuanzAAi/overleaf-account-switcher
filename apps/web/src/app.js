@@ -45,6 +45,7 @@ import {
   renderTopProfile,
   resetOnboardingGuide,
   restoreSelectedProfile,
+  saveSelectedProfile,
   saveBrowserProxyPolicy,
   scanRuntimeArtifacts,
   setupTelemetry,
@@ -229,6 +230,7 @@ document.addEventListener("DOMContentLoaded", () => {
   setupSidebarToggle();
   document.getElementById("refresh-button").addEventListener("click", () => refresh({ refreshSubscriptions: true }));
   document.getElementById("profile-select").addEventListener("change", handleProfileSelectionChange);
+  document.getElementById("install-profile").addEventListener("change", (event) => saveSelectedProfile(event.target.value));
   document.getElementById("theme-toggle")?.addEventListener("click", toggleUiTheme);
   document.getElementById("profile-redetect").addEventListener("click", refreshProfileAndBridge);
   document.getElementById("detect-browser-account").addEventListener("click", detectBrowserAccount);
@@ -327,7 +329,7 @@ document.addEventListener("DOMContentLoaded", () => {
   syncRegistrationSource();
   restoreRuntimeLogDockState();
   restoreSelectedProfile();
-  renderTopProfile(null);
+  renderTopProfile();
   renderRuntimeArtifacts(null);
   refresh({ refreshSubscriptions: true, focusTask: false });
   startServiceHealthMonitor();

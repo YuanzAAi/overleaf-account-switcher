@@ -100,7 +100,7 @@ function createWindow(title, modal) {
 
 function projectWorkspace(alias, { target, onSelect } = {}) {
   const picking = Boolean(onSelect);
-  const dialog = createWindow(picking ? `迁移项目到 ${target}` : `${alias} · 项目管理`, picking);
+  const dialog = createWindow(picking ? `${alias || "当前账号"} → ${target} · 迁移项目` : `${alias} · 项目管理`, picking);
   let projects = [], selected = new Set(), busy = false, loaded = false;
   let confirmResolve = null;
   const status = dialog.querySelector('[role="status"]');
@@ -269,13 +269,23 @@ export function openProjectManagers(aliases) {
   }
 }
 
+export function closeMigrationSelection() {
+  if (!migrationDialog?.open) return;
+  migrationDialog.close();
+  showToast({ tone:"warning", title:"档案连接已变更，请重新选择迁移项目" });
+}
+
 export function selectMigrationProjects(target) {
   if (migrationDialog) {
     showToast({tone:"warning", title:"请先完成当前项目选择"});
     return Promise.resolve(null);
   }
+  const source = state.accounts.find(account => account.is_current)?.alias;
+  if (!source && state.config?.extension_clients) {
+    showToast({tone:"warning", title:"未检测到迁移来源", message:"请在所选档案中登录已保存的账号并重检，或关闭项目迁移。"});
+    return Promise.resolve(null);
+  }
   return new Promise(resolve => {
-    const source = state.accounts.find(account => account.is_current)?.alias;
     migrationDialog = projectWorkspace(source || null, {target, onSelect:resolve});
   });
 }

@@ -112,6 +112,7 @@ export const state = {
   activePage: "accounts",
   onboardingDismissedForSession: false,
   selectedProfileName: "",
+  browserTargetRevision: 0,
   browserCurrentAccount: null,
   browserCurrentAccountError: "",
   activeAccountTool: "",

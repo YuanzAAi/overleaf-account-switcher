@@ -47,7 +47,7 @@ import {
   settlePasswordToolSubmission,
   settlePasswordToolTask,
 } from "../tasks/list.js";
-import { extensionBridgeConnected } from "../settings.js";
+import { extensionBridgeConnected, extensionTarget, extensionTargetReady } from "../settings.js";
 import { endpoints, state } from "../state.js";
 import { fetchJson } from "../http.js";
 import { clearBrowserCredentialRecoveryState, credentialRecoveryTask, postJson, postTaskResult, refresh, updateTasks } from "../sync.js";
@@ -61,6 +61,14 @@ export function performAccountBulkAction(action, aliases, button) {
 
 export function handleAccountAction(button) {
   return performAccountAction(button.dataset.accountAction, [button.dataset.accountAlias], button, false);
+}
+
+async function switchOptions(alias, migrateProjects) {
+  const revision = state.browserTargetRevision;
+  const client = extensionTarget();
+  const selection = migrateProjects ? await selectMigrationProjects(alias) : {};
+  if (!selection || revision !== state.browserTargetRevision) return null;
+  return { ...selection, extension_client: client, sync_skills: syncSkillsOnSwitch() };
 }
 
 async function performAccountAction(action, aliases, button, bulk) {
@@ -99,12 +107,11 @@ async function performAccountAction(action, aliases, button, bulk) {
     if (action === "switch-plan" || action === "switch-execute") {
       payload.alias = aliasText;
       payload.migrate_projects = accountToolbarMigratesProjects();
-      if (action === "switch-execute" && payload.migrate_projects) {
-        const selection = await selectMigrationProjects(aliasText);
-        if (!selection) return;
-        Object.assign(payload, selection);
+      if (action === "switch-execute") {
+        const options = await switchOptions(aliasText, payload.migrate_projects);
+        if (!options) return;
+        Object.assign(payload, options);
       }
-      if (action === "switch-execute") payload.sync_skills = syncSkillsOnSwitch();
     } else {
       payload.aliases = aliasText;
       if (action === "refresh-session") payload.passwords = "";
@@ -195,6 +202,7 @@ export async function planAccountSwitch(event) {
 }
 
 export async function previewAccountSwitchProjects() {
+  const revision = state.browserTargetRevision;
   const status = document.getElementById("switch-status");
   const button = document.getElementById("switch-project-preview");
 
@@ -225,8 +233,10 @@ export async function previewAccountSwitchProjects() {
     if (migrateCheckbox) migrateCheckbox.checked = true;
     const report = await postJson(endpoints.switchProjectPreview, {
       alias,
+      extension_client: extensionTarget(),
       task_id: makeTaskId("project-preview", alias),
     });
+    if (revision !== state.browserTargetRevision) return;
     renderProjectMigrationPreview(report);
     reportUiOperationSuccess({
       status,
@@ -238,6 +248,7 @@ export async function previewAccountSwitchProjects() {
     });
     await refresh();
   } catch (error) {
+    if (revision !== state.browserTargetRevision) return;
     reportUiOperationFailure({
       status,
       shortMessage: "预览失败，请查看运行日志",
@@ -247,7 +258,7 @@ export async function previewAccountSwitchProjects() {
       error,
     });
   } finally {
-    button.disabled = false;
+    if (revision === state.browserTargetRevision) button.disabled = !extensionTargetReady();
   }
 }
 
@@ -315,17 +326,16 @@ export async function executeAccountSwitch() {
   try {
     const alias = aliasesFromInputOrSelection("switch-alias", { single: true });
     const taskId = makeTaskId(action, alias);
-    const selection = migrateProjects ? await selectMigrationProjects(alias) : {};
-    if (!selection) return;
+    const options = await switchOptions(alias, migrateProjects);
+    if (!options) return;
     reportUiOperationStart({
       status, shortMessage: "正在切换", scope: "执行账号换号", route: endpoints.switchExecute,
       message: "正在执行扩展换号命令。",
     });
     const report = await postJson(endpoints.switchExecute, {
-      ...selection,
+      ...options,
       alias,
       migrate_projects: migrateProjects,
-      sync_skills: syncSkillsOnSwitch(),
       task_id: taskId,
     });
     if (isActiveTaskSnapshot(report)) {

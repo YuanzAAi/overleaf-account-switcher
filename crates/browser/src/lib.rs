@@ -55,7 +55,7 @@ pub use extension_bridge::{
 };
 pub use extension_bridge_ws::{
     bind_addr_from_environment, ExtensionBridgeWebSocketError, ExtensionBridgeWebSocketServer,
-    DEFAULT_EXTENSION_BRIDGE_BIND_HOST, DEFAULT_EXTENSION_BRIDGE_PORT,
+    ExtensionClient, DEFAULT_EXTENSION_BRIDGE_BIND_HOST, DEFAULT_EXTENSION_BRIDGE_PORT,
     DEFAULT_EXTENSION_BRIDGE_RESPONSE_TIMEOUT, ENV_EXTENSION_BRIDGE_HOST,
     ENV_EXTENSION_BRIDGE_PORT,
 };

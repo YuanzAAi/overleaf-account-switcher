@@ -1,4 +1,5 @@
 import {
+  closeConfirmDialog,
   recordClientRuntimeError,
   recordClientRuntimeInfo,
   reportUiOperationFailure,
@@ -17,9 +18,8 @@ import {
 import { agentNames, escapeAttr, escapeHtml, statusText, writeClipboard } from "./format.js";
 
 import { fetchJson, reportUsage, request } from "./http.js";
-import { checkServiceHealth, detectCurrentBrowserAccount, postJson, refresh } from "./sync.js";
+import { checkServiceHealth, postJson, refresh, refreshBrowserTarget } from "./sync.js";
 import {
-  browserProfileActions,
   browserProfileDiscoverySupported,
   renderAccountCapabilityControls,
   renderAccountCredentialCapabilityControls,
@@ -377,10 +377,10 @@ export async function copyExtensionDirectory() {
 
 export async function openChromeExtensionsPage() {
   const desktopOpen = window.__OVERLEAF_DESKTOP__ && window.__OVERLEAF_DESKTOP__.openChromeExtensions;
-  const profile = selectedChromeProfile();
+  const profile = typeof desktopOpen === "function" ? selectedChromeProfile() : null;
   try {
     if (typeof desktopOpen === "function") {
-      await desktopOpen((profile && profile.name) || state.selectedProfileName || null);
+      await desktopOpen(profile?.name || null);
     } else {
       const opened = window.open("chrome://extensions/", "_blank", "noopener,noreferrer");
       if (!opened) throw new Error("当前环境无法打开 Chrome 扩展管理页");
@@ -388,7 +388,7 @@ export async function openChromeExtensionsPage() {
     showToast({
       tone: "success",
       title: "已打开扩展管理页",
-      message: profile ? `目标档案：${profile.display_name || profile.name}` : "使用 Chrome 默认档案",
+      message: profile ? `目标档案：${profile.display_name || profile.name}` : "",
     });
   } catch (error) {
     recordClientRuntimeError({ scope: "打开扩展管理页", route: "chrome://extensions/", error });
@@ -554,23 +554,10 @@ export function renderRuntimeHealthStrip(config) {
 
   const bridge = extensionBridgeStatus(config);
   const bridgeTone = bridge.connected ? "ready" : bridge.configured ? "warning" : "danger";
-  const profiles = discoveredProfiles(state.browserProfiles);
-  const selectedProfile = selectedChromeProfile(state.browserProfiles);
-  const profileTone = selectedProfile
-    ? selectedProfile.cookie_store_present
-      ? "ready"
-      : "warning"
-    : profiles.length
-      ? "warning"
-      : "danger";
-  const profileLabel = selectedProfile
-    ? selectedProfile.display_name || selectedProfile.name || "Chrome 档案"
-    : profiles.length
-      ? `${profiles.length} 个档案`
-      : "未检测到档案";
-  const profileDetail = selectedProfile
-    ? selectedProfile.email || selectedProfile.profile_dir || "本机档案已选择"
-    : "需要先扫描 Chrome 档案";
+  const client = selectedExtensionClient();
+  const profileTone = client ? "ready" : "warning";
+  const profileLabel = client ? clientLabel(client) : profilePlaceholder();
+  const profileDetail = client ? state.browserCurrentAccount?.saved_alias || "" : "";
   const secretStorage = config.secret_storage || {};
   const secretTone = secretStorage.encrypted ? "ready" : "warning";
   const secretLabel = secretStorage.encrypted ? "已加密" : "安全存储未启用";
@@ -639,280 +626,228 @@ export function syncBrowserProxyFields() {
   server.required = custom;
 }
 
+const clientStorageKey = "overleaf-switcher.chrome-clients";
+let selectedClientId = "";
+let automaticClientId = "";
+let clientNames = new Map();
+const clientNumbers = new Map();
+
 export function restoreSelectedProfile() {
   try {
     state.selectedProfileName = window.localStorage.getItem(PROFILE_STORAGE_KEY) || "";
-  } catch (_error) {
-    state.selectedProfileName = "";
-  }
-}
-
-export function saveSelectedProfile(name) {
-  state.selectedProfileName = name || "";
-  try {
-    if (state.selectedProfileName) {
-      window.localStorage.setItem(PROFILE_STORAGE_KEY, state.selectedProfileName);
-    } else {
-      window.localStorage.removeItem(PROFILE_STORAGE_KEY);
-    }
+    const saved = JSON.parse(window.localStorage.getItem(clientStorageKey) || "{}");
+    clientNames = new Map(saved.names);
+    selectedClientId = saved.selected || "";
   } catch (_error) {}
 }
 
-export function discoveredProfiles(discovery = state.browserProfiles) {
-  return discovery && Array.isArray(discovery.profiles) ? discovery.profiles : [];
+export function saveSelectedProfile(name) {
+  state.selectedProfileName = name;
+  try {
+    window.localStorage.setItem(PROFILE_STORAGE_KEY, name);
+  } catch (_error) {}
 }
 
-export function selectedChromeProfile(discovery = state.browserProfiles) {
-  const profiles = discoveredProfiles(discovery);
-  if (!profiles.length) return null;
-  const selected = profiles.find((profile) => profile.name === state.selectedProfileName);
-  if (selected) return selected;
-  const withCookie = profiles.find((profile) => profile.cookie_store_present);
-  const fallback = withCookie || profiles[0];
-  if (fallback && state.selectedProfileName !== fallback.name) {
-    saveSelectedProfile(fallback.name);
+function saveClient(client) {
+  selectedClientId = clientKey(client);
+  try {
+    window.localStorage.setItem(clientStorageKey, JSON.stringify({
+      selected: selectedClientId, names: [...clientNames],
+    }));
+  } catch (_error) {}
+}
+
+function discoveredProfiles(discovery = state.browserProfiles) {
+  return discovery?.profiles || [];
+}
+
+function recentProfile() {
+  const recent = discoveredProfiles().filter((profile) => profile.last_active);
+  return recent.length === 1 ? recent[0] : null;
+}
+
+function selectedChromeProfile() {
+  const profiles = discoveredProfiles();
+  return profiles.find((profile) => profile.name === state.selectedProfileName) || recentProfile() || profiles[0];
+}
+
+function profileLabel(profile) {
+  return [profile.display_name || profile.name, profile.email].filter(Boolean).join(" · ");
+}
+
+function clientKey(client) {
+  return client.client_id || `~${client.connection_id}`;
+}
+
+function onlineClients() {
+  return state.config?.extension_clients || [];
+}
+
+// 只在首次连接时自动选中。已选的档案离线时，不把换号操作转给其他档案。
+export function updateExtensionSelection() {
+  const clients = onlineClients();
+  for (const client of clients) {
+    const key = clientKey(client);
+    if (!clientNumbers.has(key)) clientNumbers.set(key, clientNumbers.size + 1);
   }
-  return fallback;
+  if (!selectedClientId && !automaticClientId && clients.length === 1) {
+    automaticClientId = clientKey(clients[0]);
+  }
 }
 
-export function renderTopProfile(discovery = state.browserProfiles) {
-  const switcher = document.getElementById("profile-switcher");
+export function selectedExtensionClient() {
+  const clients = onlineClients();
+  const key = selectedClientId || (clients.length === 1 ? automaticClientId : "");
+  const matching = clients.filter((client) => clientKey(client) === key);
+  return matching.length === 1 ? matching[0] : null;
+}
+
+export function extensionTargetReady() {
+  return extensionBridgeConnected() && (!state.config?.extension_clients || Boolean(selectedExtensionClient()));
+}
+
+export function extensionTarget() {
+  if (!extensionTargetReady()) throw new Error(profilePlaceholder());
+  return selectedExtensionClient() || undefined;
+}
+
+function clientName(client) {
+  const saved = clientNames.get(client.client_id);
+  const local = saved?.profile && discoveredProfiles().find((p) => p.name === saved.profile);
+  return local ? profileLabel(local) : saved?.name;
+}
+
+function suggestedProfile(client) {
+  return client && clientNumbers.size === 1 && !clientName(client) ? recentProfile() : null;
+}
+
+function clientLabel(client) {
+  const name = clientName(client);
+  if (name) return name;
+  const recent = suggestedProfile(client);
+  if (recent) return `${recent.display_name || recent.name}（待确认）`;
+  const alias = client === selectedExtensionClient() && state.browserCurrentAccount?.saved_alias;
+  return [`Chrome 档案 ${clientNumbers.get(clientKey(client))}`, alias].filter(Boolean).join(" · ");
+}
+
+export function profilePlaceholder() {
+  if (state.serviceHealth === "unavailable") return "等待服务连接";
+  const key = selectedClientId || automaticClientId;
+  const clients = onlineClients();
+  if (key && !clients.some((c) => clientKey(c) === key)) {
+    if (clients.length) return "档案已离线，请重选";
+    return `${clientNames.get(key)?.name || "所选档案"} · 已离线`;
+  }
+  if (clients.length && clients.every(duplicateClient)) return "档案标识重复";
+  return extensionBridgeConnected() ? "请选择 Chrome 档案" : "等待扩展连接";
+}
+
+function duplicateClient(client) {
+  return onlineClients().some((other) => other !== client && clientKey(other) === clientKey(client));
+}
+
+export function renderTopProfile() {
   const select = document.getElementById("profile-select");
-  const name = document.getElementById("profile-display-name");
-  const email = document.getElementById("profile-email");
   const avatar = document.getElementById("profile-avatar");
-  const storage = document.getElementById("profile-storage");
-  if (!select || !avatar) return;
-
-  const profiles = discoveredProfiles(discovery);
-  const selected = selectedChromeProfile(discovery);
-  const bridge = extensionBridgeStatus(state.config);
-  const overleaf = currentOverleafAccountDisplay(discovery);
-  select.innerHTML = profiles.length
-    ? profiles
-        .map((profile) => {
-          const label = `${profile.display_name || profile.name}${profile.email ? ` · ${profile.email}` : ""}`;
-          return `<option value="${escapeHtml(profile.name)}">${escapeHtml(label)}</option>`;
-        })
-        .join("")
-    : `<option value="">未检测到档案</option>`;
-  select.disabled = profiles.length === 0;
-  if (selected) {
-    select.value = selected.name;
-    if (name) name.textContent = selected.display_name || selected.name || "Chrome 档案";
-    if (email) email.textContent = selected.email || selected.name || "未登录 Google";
-    if (storage) {
-      const cookieText = selected.cookie_store_present ? "Cookie 存储存在" : "缺少 Cookie 存储";
-      storage.textContent = `已发现 ${profiles.length} 个档案 · ${cookieText}`;
-      storage.className = `profile-storage ${selected.cookie_store_present ? "present" : "missing"}`;
-      storage.title = selected.profile_dir || cookieText;
-    }
-    const avatarUrl = profileAvatarUrl(selected);
-    avatar.textContent = avatarUrl ? "" : profileInitial(selected);
-    avatar.style.backgroundImage = avatarUrl ? `url("${cssUrlEscape(avatarUrl)}")` : "";
-    avatar.title = selected.profile_dir || "";
-  } else {
-    select.value = "";
-    if (name) name.textContent = "未检测";
-    if (email) email.textContent = discovery && discovery.error ? discovery.error : "等待扫描";
-    if (storage) {
-      storage.textContent = "等待 Cookie 存储检测";
-      storage.className = "profile-storage missing";
-      storage.title = "";
-    }
-    avatar.textContent = "?";
-    avatar.style.backgroundImage = "";
-    avatar.title = "";
+  const clients = onlineClients();
+  const selected = selectedExtensionClient();
+  const options = [];
+  if (!selected) {
+    const placeholder = new Option(profilePlaceholder(), "");
+    placeholder.disabled = true;
+    options.push(placeholder);
   }
-  if (switcher) {
-    switcher.className = [
-      "profile-switcher",
-      "profile-panel",
-      selected ? "has-profile" : "missing-profile",
-      bridge.connected ? "bridge-connected" : bridge.configured ? "bridge-waiting" : "bridge-missing",
-      `overleaf-${overleaf.state || "idle"}`,
-    ].join(" ");
-    switcher.dataset.profileState = selected ? "connected" : "idle";
-    switcher.dataset.bridgeState = bridge.connected ? "connected" : bridge.configured ? "warning" : "error";
-    switcher.dataset.overleafState = overleaf.state || "idle";
+  for (const client of clients) {
+    const duplicate = duplicateClient(client);
+    const option = new Option(duplicate ? "档案标识重复" : clientLabel(client), client.connection_id);
+    option.disabled = duplicate;
+    options.push(option);
   }
-  renderTopProfileRoute(selected, discovery, { bridge, overleaf });
-  renderProfileChainDetail(selected, discovery, { bridge, overleaf });
+  if (selected?.client_id) {
+    options.push(new Option(clientName(selected) ? "修改档案名称…" : "确认档案名称…", "name"));
+  }
+  select.replaceChildren(...options);
+  select.value = selected ? String(selected.connection_id) : "";
+  select.disabled = !clients.length || state.serviceHealth === "unavailable";
+  select.title = select.selectedOptions[0]?.text || "";
+  avatar.textContent = selected ? [...select.title][0].toUpperCase() : "?";
+  avatar.title = select.title;
 }
 
-export function renderTopProfileRoute(selectedProfile, discovery = state.browserProfiles, known = {}) {
-  setProfileRouteState("profile-route-chrome", selectedProfile ? "connected" : "idle");
-  const bridge = known.bridge || extensionBridgeStatus(state.config);
-  setProfileRouteState(
-    "profile-route-bridge",
-    bridge.connected ? "connected" : bridge.configured ? "warning" : "error",
-  );
-  const overleaf = known.overleaf || currentOverleafAccountDisplay(discovery);
-  setProfileRouteState("profile-route-overleaf", overleaf.state);
-  const chip = document.getElementById("profile-overleaf-account");
-  if (chip) {
-    chip.textContent = overleaf.text;
-    chip.className = `profile-overleaf-account ${overleaf.state}`;
-    chip.title = overleaf.detail || overleaf.text;
+async function nameClient(client) {
+  const profiles = discoveredProfiles();
+  const input = document.createElement("input");
+  input.maxLength = 80;
+  input.setAttribute("aria-label", "档案名称");
+  input.placeholder = "输入档案名称";
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.isComposing) closeConfirmDialog(true);
+  });
+  const choices = document.createElement("datalist");
+  choices.id = "profile-names";
+  choices.replaceChildren(...profiles.map((profile) => new Option("", profileLabel(profile))));
+  input.setAttribute("list", choices.id);
+  const suggested = suggestedProfile(client);
+  input.value = clientName(client) || (suggested ? profileLabel(suggested) : "");
+  const confirm = showConfirmDialog({
+    eyebrow: "Chrome 档案",
+    title: clientName(client) ? "修改档案名称" : "确认档案名称",
+    message: state.browserCurrentAccount?.saved_alias
+      ? `当前 Overleaf 账号：${state.browserCurrentAccount.saved_alias}`
+      : "为当前连接选择或填写一个容易辨认的名称。",
+    confirmText: "保存", tone: "info",
+  });
+  document.getElementById("confirm-message").after(input, choices);
+  const accepted = await confirm;
+  input.remove();
+  choices.remove();
+  if (!accepted) return;
+  if (selectedExtensionClient()?.client_id !== client.client_id) {
+    showToast({ tone: "warning", title: "档案连接已变更，请重新确认名称" });
+    return;
   }
-}
-
-export function setProfileRouteState(id, stateName) {
-  const element = document.getElementById(id);
-  if (element) {
-    element.dataset.state = stateName || "idle";
-  }
-}
-
-export function currentOverleafAccountDisplay(discovery = state.browserProfiles) {
-  const report = state.browserCurrentAccount;
-  const savedAlias = report && (report.saved_alias || report.alias);
-  if (savedAlias) {
-    const email = report.email ? ` · ${report.email}` : "";
-    return {
-      state: "connected",
-      text: `当前账号：${savedAlias}${email}`,
-      detail: "浏览器 Cookie 与本地已保存账号匹配",
-    };
-  }
-  if (report && report.email) {
-    return {
-      state: "warning",
-      text: `未保存：${report.email}`,
-      detail: "浏览器中有 Overleaf 登录态，但没有匹配到本地账号",
-    };
-  }
-  if (report && report.cookie_present) {
-    return {
-      state: "warning",
-      text: "Cookie 存在，账号未识别",
-      detail: "扩展已读取到 Overleaf Cookie，但账号信息不足",
-    };
-  }
-  if (state.browserCurrentAccountError) {
-    return {
-      state: "error",
-      text: "账号检测失败",
-      detail: state.browserCurrentAccountError,
-    };
-  }
-  if (!extensionBridgeConnected()) {
-    return {
-      state: "error",
-      text: "扩展桥未连接",
-      detail: "连接 Chrome 扩展后才能检测当前 Overleaf 账号",
-    };
-  }
-  const email = state.dashboard && state.dashboard.browser_account_email;
-  if (email) {
-    return {
-      state: "connected",
-      text: `浏览器账号：${email}`,
-      detail: "来自运行态摘要的最近检测结果",
-    };
-  }
-  const profiles = discoveredProfiles(discovery);
-  return {
-    state: profiles.length ? "idle" : "warning",
-    text: profiles.length ? "等待检测账号" : "等待扫描档案",
-    detail: profiles.length ? "点击顶部重检可刷新档案、扩展桥和当前 Overleaf 账号" : "需要先扫描 Chrome 档案",
-  };
-}
-
-export function renderProfileChainDetail(selectedProfile, discovery = state.browserProfiles, known = {}) {
-  const container = document.getElementById("profile-chain-detail");
-  if (!container) return;
-  const profiles = discoveredProfiles(discovery);
-  const bridge = known.bridge || extensionBridgeStatus(state.config);
-  const overleaf = known.overleaf || currentOverleafAccountDisplay(discovery);
-  const profileState = selectedProfile
-    ? selectedProfile.cookie_store_present
-      ? "connected"
-      : "warning"
-    : "warning";
-  const profileTitle = selectedProfile
-    ? selectedProfile.display_name || selectedProfile.name || "Chrome 档案"
-    : "未检测到档案";
-  const profileDetail = selectedProfile
-    ? `${selectedProfile.email || selectedProfile.name || "未登录 Google"} · ${profiles.length || 0} 个档案`
-    : "先扫描本机 Chrome 档案";
-  const bridgeState = bridge.connected ? "connected" : bridge.configured ? "warning" : "error";
-  const bridgeDetail = bridge.connected
-    ? `${bridge.clients || 0} 个扩展客户端在线`
-    : bridge.configured
-      ? "等待扩展连接"
-      : "扩展桥未配置";
-  container.innerHTML = [
-    profileChainItemMarkup("Chrome 档案", profileTitle, profileDetail, profileState),
-    profileChainItemMarkup("扩展桥", bridge.label, bridgeDetail, bridgeState),
-    profileChainItemMarkup(
-      "Overleaf",
-      overleaf.text,
-      overleaf.detail || "等待检测浏览器账号",
-      overleaf.state || "idle",
-    ),
-  ].join("");
-}
-
-export function profileChainItemMarkup(label, value, detail, stateName) {
-  return `
-    <div class="profile-chain-item" data-state="${escapeAttr(stateName || "idle")}" title="${escapeAttr(`${value} · ${detail}`)}">
-      <span>${escapeHtml(label)}</span>
-      <strong>${escapeHtml(value || "-")}</strong>
-      <em>${escapeHtml(detail || "-")}</em>
-    </div>
-  `;
-}
-
-export function profileInitial(profile) {
-  const text = (profile && (profile.display_name || profile.email || profile.name)) || "?";
-  return text.trim().slice(0, 1).toUpperCase() || "?";
-}
-
-export function profileAvatarUrl(profile) {
-  if (!profile) return "";
-  return profile.avatar_url || profile.picture_url || profile.picture || profile.image_url || "";
-}
-
-export function cssUrlEscape(value) {
-  return String(value || "").replace(/["\\\n\r]/g, "");
+  const name = input.value.trim();
+  const local = profiles.find((profile) => profileLabel(profile) === name);
+  if (name) clientNames.set(client.client_id, { name: local?.display_name || name, profile: local?.name });
+  else clientNames.delete(client.client_id);
+  saveClient(client);
+  renderTopProfile();
+  renderBrowserProfiles(state.browserProfiles);
+  renderRuntimeHealthStrip(state.config);
 }
 
 export async function handleProfileSelectionChange(event) {
-  saveSelectedProfile(event.target.value || "");
-  state.browserCurrentAccount = null;
-  state.browserCurrentAccountError = "";
-  renderTopProfile(state.browserProfiles);
-  const status = document.getElementById("browser-account-status");
-  if (status) status.textContent = "档案已切换，正在重新检测扩展状态";
-  await refresh();
+  const value = event.target.value;
+  if (value === "name") {
+    const client = selectedExtensionClient();
+    renderTopProfile();
+    if (client?.client_id) await nameClient(client);
+    return;
+  }
+  const client = onlineClients().find((c) => String(c.connection_id) === value);
+  if (!client) return;
+  saveClient(client);
+  await refreshBrowserTarget();
 }
 
 export async function refreshProfileAndBridge() {
   const button = document.getElementById("profile-redetect");
-  const status = document.getElementById("browser-account-status");
-  const originalText = button ? button.textContent : "";
-  if (button) {
-    button.disabled = true;
-    button.textContent = "重检中";
-  }
+  button.textContent = "重检中";
   try {
     await refresh();
-    if (browserProfileActions().includes("detect-current-account") && extensionBridgeConnected()) {
-      if (button) button.textContent = "检测中";
-      await detectCurrentBrowserAccount({ status, refreshAfter: false });
-    } else {
-      await detectCurrentBrowserAccount({ status, refreshAfter: false });
-    }
   } finally {
-    if (button) {
-      button.disabled = false;
-      button.textContent = originalText || "重检";
-    }
+    button.textContent = "重检";
   }
 }
 
 export function renderBrowserProfiles(discovery) {
+  const install = document.getElementById("install-profile");
+  const profiles = discoveredProfiles(discovery);
+  install.hidden = !profiles.length || !window.__OVERLEAF_DESKTOP__?.openChromeExtensions;
+  if (!install.hidden) {
+    install.replaceChildren(...profiles.map((profile) => new Option(profileLabel(profile), profile.name)));
+    install.value = selectedChromeProfile().name;
+  }
   const container = document.getElementById("browser-profiles-list");
   if (!container) return;
   if (!browserProfileDiscoverySupported()) {
@@ -931,7 +866,6 @@ export function renderBrowserProfiles(discovery) {
     return;
   }
 
-  const profiles = Array.isArray(discovery.profiles) ? discovery.profiles : [];
   if (!profiles.length) {
     const message = discovery.local_state_present
       ? "没有找到 Chrome 档案。"
@@ -944,7 +878,7 @@ export function renderBrowserProfiles(discovery) {
     .map((profile) => {
       const cookieClass = profile.cookie_store_present ? "present" : "missing";
       const cookieText = profile.cookie_store_present ? "Cookie 存储存在" : "缺少 Cookie 存储";
-      const selected = profile.name === state.selectedProfileName;
+      const selected = profile.name === clientNames.get(selectedExtensionClient()?.client_id)?.profile;
       return `
         <div class="list-item browser-profile-item">
           <div class="browser-profile-main">
@@ -952,7 +886,7 @@ export function renderBrowserProfiles(discovery) {
             <span class="muted">${escapeHtml(profile.name || "-")} · ${escapeHtml(profile.email || "-")}</span>
           </div>
           <div class="browser-profile-badges" aria-label="档案状态">
-            ${selected ? `<span class="pill present">当前目标</span>` : `<span class="pill unknown">可切换</span>`}
+            ${selected ? `<span class="pill present">当前档案</span>` : ""}
             <span class="pill ${cookieClass}">${escapeHtml(cookieText)}</span>
           </div>
         </div>
@@ -1259,8 +1193,8 @@ export async function saveBrowserProxyPolicy(event) {
       mode: mode.value,
       server: mode.value === "custom" ? customServer : null,
     });
-    state.config = config;
-    renderConfig(config);
+    state.config.browser_proxy_policy = config.browser_proxy_policy;
+    renderConfig(state.config);
     reportUiOperationSuccess({
       status,
       shortMessage: "已保存",

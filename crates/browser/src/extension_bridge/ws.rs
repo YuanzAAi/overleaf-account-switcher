@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::{SocketAddr, TcpListener as StdTcpListener};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_tungstenite::tungstenite::{
@@ -31,12 +31,50 @@ pub struct ExtensionBridgeWebSocketServer {
     state: Arc<ExtensionBridgeWebSocketState>,
     local_addr: SocketAddr,
     response_timeout: Duration,
+    target: Option<ExtensionClient>,
+}
+
+// 安装标识用于重连后识别档案，连接编号只在当前连接存续期间有效。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionClient {
+    pub client_id: Option<String>,
+    pub connection_id: u64,
+}
+
+impl ExtensionClient {
+    pub fn select<'a>(
+        clients: &'a [Self],
+        requested: Option<&Self>,
+    ) -> Result<&'a Self, &'static str> {
+        let client = match (requested, clients) {
+            (None, []) => return Err("请先连接 Chrome 扩展"),
+            (None, [only]) => only,
+            (None, _) => return Err("请选择要使用的 Chrome 档案"),
+            (Some(target), _) => clients
+                .iter()
+                .find(|client| *client == target)
+                .ok_or("所选 Chrome 档案已断开，请重新检测")?,
+        };
+        if client.client_id.is_some()
+            && clients.iter().any(|other| {
+                other.connection_id != client.connection_id && other.client_id == client.client_id
+            })
+        {
+            return Err("Chrome 档案标识重复，请只保留一个对应的扩展连接");
+        }
+        Ok(client)
+    }
+}
+
+#[derive(Debug)]
+struct ConnectedClient {
+    client: ExtensionClient,
+    sender: mpsc::UnboundedSender<Message>,
 }
 
 #[derive(Debug)]
 struct ExtensionBridgeWebSocketState {
-    clients: Mutex<BTreeMap<u64, mpsc::UnboundedSender<Message>>>,
-    client_count: AtomicUsize,
+    clients: StdMutex<BTreeMap<u64, ConnectedClient>>,
     session: Mutex<ExtensionBridgeSession>,
     pending_responses: Mutex<BTreeMap<String, PendingWebSocketResponse>>,
     next_client_id: AtomicU64,
@@ -91,11 +129,15 @@ impl ExtensionBridgeWebSocketServer {
                     message: format!("read extension bridge listener address: {error}"),
                 })?;
         let state = Arc::new(ExtensionBridgeWebSocketState {
-            clients: Mutex::new(BTreeMap::new()),
-            client_count: AtomicUsize::new(0),
+            clients: StdMutex::new(BTreeMap::new()),
             session: Mutex::new(ExtensionBridgeSession::new()),
             pending_responses: Mutex::new(BTreeMap::new()),
-            next_client_id: AtomicU64::new(1),
+            next_client_id: AtomicU64::new(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64,
+            ),
             command_lock: Mutex::new(()),
         });
 
@@ -134,6 +176,7 @@ impl ExtensionBridgeWebSocketServer {
             state,
             local_addr,
             response_timeout: DEFAULT_EXTENSION_BRIDGE_RESPONSE_TIMEOUT,
+            target: None,
         })
     }
 
@@ -142,7 +185,28 @@ impl ExtensionBridgeWebSocketServer {
     }
 
     pub fn connected_client_count(&self) -> usize {
-        self.state.client_count.load(Ordering::Acquire)
+        self.state
+            .clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
+    pub fn clients(&self) -> Vec<ExtensionClient> {
+        self.state
+            .clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .map(|entry| entry.client.clone())
+            .collect()
+    }
+
+    pub fn for_client(&self, target: &ExtensionClient) -> Self {
+        Self {
+            target: Some(target.clone()),
+            ..self.clone()
+        }
     }
 
     pub async fn connected_clients(&self) -> usize {
@@ -155,22 +219,31 @@ impl ExtensionBridgeWebSocketServer {
 
     pub async fn execute_command(
         &self,
-        command: ExtensionCommand,
+        mut command: ExtensionCommand,
     ) -> Result<ExtensionResponse, ExtensionBridgeWebSocketError> {
         let _command_guard = self.state.command_lock.lock().await;
-        let request_id = command
-            .request_id()
-            .ok_or_else(|| ExtensionBridgeWebSocketError::Protocol {
-                message: "extension command does not expect a response".to_string(),
-            })?
-            .to_string();
+        // 不同任务的命令编号会重复，桥接层单独编号以免迟到的响应匹配到下一次操作。
+        let request_id = self.state.session.lock().await.next_request_id();
+        let original_id = match &mut command {
+            ExtensionCommand::GetCookie { request_id: id, .. }
+            | ExtensionCommand::SetCookie { request_id: id, .. }
+            | ExtensionCommand::RefreshTabs { request_id: id }
+            | ExtensionCommand::GetCookieExpiry { request_id: id } => {
+                std::mem::replace(id, request_id.clone())
+            }
+            ExtensionCommand::Ping => {
+                return Err(ExtensionBridgeWebSocketError::Protocol {
+                    message: "extension command does not expect a response".to_string(),
+                })
+            }
+        };
         let payload =
             command
                 .to_json()
                 .map_err(|error| ExtensionBridgeWebSocketError::Serialize {
                     message: format!("serialize extension command: {error}"),
                 })?;
-        let (client_id, sender) = self.first_client().await?;
+        let (client_id, sender) = self.command_target()?;
         let (response_tx, response_rx) = oneshot::channel();
 
         {
@@ -195,31 +268,39 @@ impl ExtensionBridgeWebSocketServer {
         }
 
         match tokio::time::timeout(self.response_timeout, response_rx).await {
-            Ok(Ok(response)) => Ok(response),
-            Ok(Err(_)) => Err(ExtensionBridgeWebSocketError::ResponseDropped { request_id }),
+            Ok(Ok(mut response)) => {
+                response.request_id = original_id;
+                Ok(response)
+            }
+            Ok(Err(_)) => Err(ExtensionBridgeWebSocketError::ResponseDropped {
+                request_id: original_id,
+            }),
             Err(_) => {
                 self.remove_pending_request(&request_id).await;
-                Err(ExtensionBridgeWebSocketError::ResponseTimeout { request_id })
+                Err(ExtensionBridgeWebSocketError::ResponseTimeout {
+                    request_id: original_id,
+                })
             }
         }
     }
 
-    async fn first_client(
+    fn command_target(
         &self,
     ) -> Result<(u64, mpsc::UnboundedSender<Message>), ExtensionBridgeWebSocketError> {
-        self.state
-            .clients
-            .lock()
-            .await
-            .iter()
-            .next()
-            .map(|(client_id, sender)| (*client_id, sender.clone()))
-            .ok_or(ExtensionBridgeWebSocketError::NotConnected)
+        let clients = self.state.clients.lock().unwrap_or_else(|e| e.into_inner());
+        let targets: Vec<_> = clients.values().map(|entry| entry.client.clone()).collect();
+        let target = ExtensionClient::select(&targets, self.target.as_ref()).map_err(|message| {
+            ExtensionBridgeWebSocketError::Protocol {
+                message: message.into(),
+            }
+        })?;
+        let id = target.connection_id;
+        Ok((id, clients[&id].sender.clone()))
     }
 
     async fn remove_pending_request(&self, request_id: &str) {
         let _ = self.state.pending_responses.lock().await.remove(request_id);
-        self.state.session.lock().await.reset_connection();
+        self.state.session.lock().await.discard_pending_request(request_id);
     }
 }
 
@@ -313,12 +394,6 @@ async fn handle_client<S>(
 {
     let (mut writer, mut reader) = websocket.split();
     let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<Message>();
-    {
-        let mut clients = state.clients.lock().await;
-        clients.insert(client_id, outbound_tx.clone());
-        state.client_count.store(clients.len(), Ordering::Release);
-    }
-
     let write_task = tokio::spawn(async move {
         while let Some(message) = outbound_rx.recv().await {
             if writer.send(message).await.is_err() {
@@ -340,23 +415,13 @@ async fn handle_client<S>(
         }
     }
 
-    let no_clients_left = {
-        let mut clients = state.clients.lock().await;
-        clients.remove(&client_id);
-        state.client_count.store(clients.len(), Ordering::Release);
-        clients.is_empty()
-    };
-    if no_clients_left {
-        state.session.lock().await.reset_connection();
-        fail_all_pending_responses(&state, "extension websocket client disconnected").await;
-    } else {
-        fail_pending_responses_for_client(
-            &state,
-            client_id,
-            "extension websocket client disconnected",
-        )
-        .await;
-    }
+    state.clients.lock().unwrap_or_else(|e| e.into_inner()).remove(&client_id);
+    fail_pending_responses_for_client(
+        &state,
+        client_id,
+        "所选 Chrome 档案已断开，请重新检测",
+    )
+    .await;
     write_task.abort();
 }
 
@@ -398,7 +463,24 @@ async fn handle_client_text(
     };
 
     match matched {
-        Ok(ExtensionBridgeEvent::Handshake { .. }) => {
+        Ok(ExtensionBridgeEvent::Handshake { client_id: id, .. }) => {
+            let mut clients = state.clients.lock().unwrap_or_else(|e| e.into_inner());
+            let valid = id.as_ref().is_none_or(|id| {
+                !id.is_empty() && id.len() <= 128
+                    && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            });
+            if !valid || clients.get(&client_id).is_some_and(|entry| entry.client.client_id != id) {
+                let ack = handshake_ack(false, Some("invalid client id".into()));
+                let _ = outbound.send(Message::Text(ack.into()));
+                return;
+            }
+            clients.entry(client_id).or_insert_with(|| ConnectedClient {
+                client: ExtensionClient {
+                    client_id: id,
+                    connection_id: client_id,
+                },
+                sender: outbound.clone(),
+            });
             let _ = outbound.send(Message::Text(handshake_ack(true, None).into()));
         }
         Ok(ExtensionBridgeEvent::ResponseMatched { response, .. }) => {
@@ -455,17 +537,7 @@ async fn pending_response_belongs_to_client(
         .lock()
         .await
         .get(request_id)
-        .map(|pending| pending.client_id == client_id)
-        .unwrap_or(true)
-}
-
-async fn fail_all_pending_responses(state: &Arc<ExtensionBridgeWebSocketState>, message: &str) {
-    let pending = std::mem::take(&mut *state.pending_responses.lock().await);
-    for (request_id, pending) in pending {
-        let _ = pending
-            .sender
-            .send(extension_failure_response(&request_id, message.to_string()));
-    }
+        .is_some_and(|pending| pending.client_id == client_id)
 }
 
 async fn fail_pending_responses_for_client(

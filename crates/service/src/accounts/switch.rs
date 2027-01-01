@@ -1,15 +1,16 @@
 use overleaf_browser::{
-    CookiePayload, ExtensionBridgeSession, ExtensionCommand, ExtensionResponse,
+    CookiePayload, ExtensionBridgeSession, ExtensionClient, ExtensionCommand, ExtensionResponse,
 };
 use overleaf_storage::{AccountStore, AccountsDocument, SecretBackend};
 use serde::Serialize;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::account_secrets::{resolve_account_cookies_for_recovery, AccountSecretStoreError};
 use crate::{
-    AccountSessionError, AccountSessionIdentityValidator, ProjectMigrationControl,
-    ProjectMigrationError, ProjectMigrationExecutor, ProjectMigrationReport,
+    detect_browser_profile_account, AccountSessionError, AccountSessionIdentityValidator,
+    BrowserProfileSessionInspector, ProjectMigrationControl, ProjectMigrationError,
+    ProjectMigrationExecutor, ProjectMigrationReport,
 };
 
 const OVERLEAF_SESSION_COOKIE_NAME: &str = "overleaf_session2";
@@ -122,6 +123,17 @@ pub trait AccountSwitchCommandExecutor {
     }
 
     fn extension_client_count_sync(&self) -> Option<usize> {
+        None
+    }
+
+    fn extension_clients(&self) -> Option<Vec<ExtensionClient>> {
+        None
+    }
+
+    fn for_extension_client(
+        &self,
+        _client: &ExtensionClient,
+    ) -> Option<Arc<dyn AccountSwitchCommandExecutor + Send + Sync>> {
         None
     }
 }
@@ -252,6 +264,7 @@ pub async fn execute_account_switch_with_project_migration_controlled_in_store(
             executor,
             secret_backend,
             session_identity_validator,
+            browser_profile_inspector: None,
             project_migration_executor,
             project_migration_control,
             commit_lock: None,
@@ -264,6 +277,7 @@ pub(crate) struct AccountSwitchContext<'a> {
     pub executor: &'a (dyn AccountSwitchCommandExecutor + Send + Sync),
     pub secret_backend: &'a (dyn SecretBackend + Send + Sync),
     pub session_identity_validator: &'a (dyn AccountSessionIdentityValidator + Send + Sync),
+    pub browser_profile_inspector: Option<&'a (dyn BrowserProfileSessionInspector + Send + Sync)>,
     pub project_migration_executor: Option<&'a (dyn ProjectMigrationExecutor + Send + Sync)>,
     pub project_migration_control: Option<&'a (dyn ProjectMigrationControl + Send + Sync)>,
     pub commit_lock: Option<&'a Mutex<()>>,
@@ -279,6 +293,7 @@ pub(crate) async fn execute_account_switch_with_commit_lock(
         executor,
         secret_backend,
         session_identity_validator,
+        browser_profile_inspector,
         project_migration_executor,
         project_migration_control,
         commit_lock,
@@ -290,13 +305,29 @@ pub(crate) async fn execute_account_switch_with_commit_lock(
     })?;
     validate_account_switch_session(&document, alias, secret_backend, session_identity_validator)
         .await?;
-    let plan = plan_account_switch(&document, alias, migrate_projects, secret_backend)
+    let mut plan = plan_account_switch(&document, alias, migrate_projects, secret_backend)
         .map_err(AccountSwitchExecutionError::Plan)?;
+    if let Some(control) = project_migration_control {
+        plan.current_before = control.current_alias(&document).map(str::to_owned);
+    }
 
     let project_migration = if migrate_projects {
         let Some(project_migration_executor) = project_migration_executor else {
             return Err(AccountSwitchExecutionError::ProjectMigrationNotConfigured);
         };
+        // 同一档案可在选择项目或恢复目标账号期间手动更换登录账号。
+        if let Some(inspector) = browser_profile_inspector {
+            let active = detect_browser_profile_account(&document, executor, inspector)
+                .await
+                .map_err(|_| AccountSwitchExecutionError::Bridge {
+                    message: "无法确认迁移来源，请在所选 Chrome 档案中重检账号".into(),
+                })?;
+            if active.saved_alias.is_none() || active.saved_alias != plan.current_before {
+                return Err(AccountSwitchExecutionError::Bridge {
+                    message: "当前账号已改变，请重新选择迁移项目".into(),
+                });
+            }
+        }
         let migration = match project_migration_control {
             Some(control) => {
                 project_migration_executor
@@ -353,7 +384,7 @@ pub(crate) async fn execute_account_switch_with_commit_lock(
             AccountSwitchError::AccountAliasNotFound { alias: plan.alias },
         ));
     }
-    let current_before = document.current.clone();
+    let current_before = plan.current_before.clone();
     document.current = Some(plan.alias.clone());
     store.save(&document).map_err(|error| {
         AccountSwitchExecutionError::Plan(AccountSwitchError::Io {

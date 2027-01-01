@@ -99,6 +99,8 @@ impl ExtensionCommand {
 pub enum ExtensionEvent {
     Handshake {
         session_id: String,
+        #[serde(default)]
+        client_id: Option<String>,
         timestamp: i64,
     },
     GetCookie {
@@ -184,6 +186,7 @@ pub struct ExtensionBridgeSession {
 pub enum ExtensionBridgeEvent {
     Handshake {
         session_id: String,
+        client_id: Option<String>,
         timestamp: i64,
     },
     ResponseMatched {
@@ -311,12 +314,14 @@ impl ExtensionBridgeSession {
         match event {
             ExtensionEvent::Handshake {
                 session_id,
+                client_id,
                 timestamp,
             } => {
                 self.session_id = Some(session_id.clone());
                 self.connected_at = Some(timestamp);
                 Ok(ExtensionBridgeEvent::Handshake {
                     session_id,
+                    client_id,
                     timestamp,
                 })
             }

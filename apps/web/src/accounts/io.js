@@ -507,8 +507,8 @@ export async function saveDefaultExportDirectory() {
     const config = await postJson(endpoints.updateDefaultExportDir, {
       default_export_dir: directory,
     });
-    state.config = config;
-    renderConfig(config);
+    state.config.default_export_dir = config.default_export_dir;
+    renderConfig(state.config);
     input.value = config.default_export_dir || directory;
     reportUiOperationSuccess({
       status,

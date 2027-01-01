@@ -74,7 +74,7 @@ export async function manageSkill(button) {
     if (terminal.phase === "failed") throw new Error(terminal.error || terminal.message);
     reportUiOperationSuccess({ title, scope: title, route: endpoints.skills,
       message: terminal.message, tone: terminal.phase === "cancelled" ? "info" : "success" });
-    state.config = await fetchJson(endpoints.config);
+    state.config.skills = (await fetchJson(endpoints.config)).skills;
     renderConfig(state.config);
     renderOnboarding(state.config);
   } catch (error) {

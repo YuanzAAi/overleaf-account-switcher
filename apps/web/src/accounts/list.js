@@ -27,7 +27,7 @@ import {
   selectionBoundAliasInputIds,
   syncSelectionBoundAliasInputs,
 } from "../workspace.js";
-import { extensionBridgeConnected } from "../settings.js";
+import { extensionBridgeConnected, extensionTargetReady, profilePlaceholder } from "../settings.js";
 import { iconSvg } from "../icons.js";
 import {
   accountBulkActionNeedsBridge,
@@ -383,6 +383,12 @@ export function accountPasswordMissing(account) {
   return !(account && account.password && account.password.present);
 }
 
+function idleAccountLabel(selected) {
+  if (!extensionBridgeConnected()) return "需扩展";
+  if (!extensionTargetReady()) return "待选档案";
+  return selected ? "已选择" : "待换号";
+}
+
 export function accountCardMarkup(account) {
   const selected = state.selectedAliases.has(account.alias);
   const selectedOrder =
@@ -395,15 +401,8 @@ export function accountCardMarkup(account) {
   const trialUsage = trialUsageMarkup(account);
   const healthClass = accountHealthClass(account);
   const health = accountHealthMeta(account, healthClass);
-  const bridgeConnected = extensionBridgeConnected();
-  const bridgeUnavailable = !bridgeConnected && !account.is_current;
-  const liveLabel = account.is_current
-    ? "运行中"
-    : bridgeUnavailable
-      ? "需扩展"
-      : selected
-        ? "已选择"
-        : "待换号";
+  const bridgeUnavailable = !extensionBridgeConnected() && !account.is_current;
+  const liveLabel = account.is_current ? "运行中" : idleAccountLabel(selected);
   const bridgeNote = bridgeUnavailable
     ? `<div class="account-card-bridge-note"><strong>扩展桥未连接</strong><span>无感换号和浏览器登录暂不可用，账号查看、导入导出和本地维护仍可继续。</span></div>`
     : "";
@@ -683,9 +682,8 @@ export function accountActionLabel(action) {
 export function accountActionButtons(account) {
   return accountRowActions()
     .map((action) => {
-      const needsBridge = action === "switch-execute";
-      const unavailable = needsBridge && !extensionBridgeConnected();
-      const title = unavailable ? "Chrome 扩展桥连接后可用。" : "";
+      const unavailable = action === "switch-execute" && !extensionTargetReady();
+      const title = unavailable ? profilePlaceholder() : "";
       return `<button class="inline-action" type="button" data-account-action="${escapeAttr(action)}" data-account-alias="${escapeHtml(account.alias)}" ${unavailable ? "disabled" : ""} title="${escapeHtml(title)}">${escapeHtml(accountActionLabel(action))}</button>`;
     })
     .join("");
@@ -704,10 +702,10 @@ export function accountCardPrimaryAction(account) {
       >${iconSvg("pause")}运行中</button>
     `;
   }
-  const unavailable = !extensionBridgeConnected();
+  const unavailable = !extensionTargetReady();
   const migratesProjects = accountToolbarMigratesProjects();
   const migrationText = migratesProjects ? "带项目迁移" : "不迁移项目";
-  const title = unavailable ? "Chrome 扩展桥连接后可用。" : `换到 ${account.alias}（${migrationText}）`;
+  const title = unavailable ? profilePlaceholder() : `换到 ${account.alias}（${migrationText}）`;
   return `
     <button
       class="ui-btn ui-btn-primary account-primary-switch ${unavailable ? "unavailable" : "ready"}"
@@ -924,7 +922,7 @@ export function syncAccountSelectionInputs() {
     const account = lookup.get(alias);
     const liveTag = card.querySelector(".card-header > .ui-tag");
     if (account && liveTag && !account.is_current) {
-      liveTag.textContent = !extensionBridgeConnected() ? "需扩展" : checked ? "已选择" : "待换号";
+      liveTag.textContent = idleAccountLabel(checked);
     }
   });
 }
@@ -1030,7 +1028,8 @@ export function beginActionButtonBusy(button, label = "处理中") {
 }
 
 export function restoreActionButtonBusy(button, snapshot) {
-  button.disabled = Boolean(snapshot && snapshot.disabled);
+  button.disabled = Boolean(snapshot && snapshot.disabled) ||
+    (button.id === "switch-execute" && !extensionTargetReady());
   button.classList.remove("busy");
   if (snapshot && snapshot.ariaBusy === null) {
     button.removeAttribute("aria-busy");
@@ -1106,8 +1105,8 @@ export function syncAccountTaskLocks() {
     const action = button.dataset.accountAction || "";
     const alias = button.dataset.accountAlias || "";
     const task = activeAccountTaskForAlias(alias, activeTasks);
-    const bridgeUnavailable =
-      ["browser-login", "switch-execute"].includes(action) && !extensionBridgeConnected();
+    const bridgeUnavailable = (action === "browser-login" && !extensionBridgeConnected()) ||
+      (action === "switch-execute" && !extensionTargetReady());
     button.disabled = bridgeUnavailable || Boolean(task);
     setButtonTaskBusy(button, Boolean(task) && accountActionForOperationKind(task.operation_kind) === action);
   });

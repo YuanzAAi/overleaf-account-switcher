@@ -13,6 +13,7 @@ struct AccountSwitchPlanRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct AccountSwitchExecuteRequest {
     alias: String,
+    extension_client: Option<ExtensionClient>,
     #[serde(default)]
     migrate_projects: bool,
     #[serde(default)]
@@ -28,6 +29,7 @@ struct AccountSwitchExecuteRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct AccountSwitchProjectPreviewRequest {
     alias: String,
+    extension_client: Option<ExtensionClient>,
     #[serde(default)]
     task_id: Option<String>,
 }
@@ -64,6 +66,16 @@ impl ProjectMigrationControl for TaskProjectMigrationControl {
 
     fn expected_source_alias(&self) -> Option<&str> {
         self.selection.source_alias.as_deref()
+    }
+
+    fn current_alias<'a>(&self, document: &'a AccountsDocument) -> Option<&'a str> {
+        let Some(client) = &self.selection.extension_client else {
+            return document.current.as_deref();
+        };
+        let state = self.shared_state.lock().ok()?;
+        state.resolve_extension_client(Some(client)).ok()?;
+        let email = state.browser_accounts.get(&client.connection_id)?;
+        document.duplicate_alias_by_email(email)
     }
 
     fn is_cancel_requested(&self) -> bool {
@@ -160,6 +172,30 @@ pub(super) fn plan_account_switch_response(state: &mut ApiState, body: &str) -> 
     }
 }
 
+fn migration_source(
+    state: &mut ApiState,
+    client: Option<&ExtensionClient>,
+    refresh: bool,
+) -> Result<Option<String>, ApiResponse> {
+    let Some(client) = client else {
+        return Ok(load_accounts(state).map_err(io_error_response)?.current);
+    };
+    let detected = state.browser_accounts.get(&client.connection_id);
+    let source = match detected {
+        Some(email) if !refresh => load_accounts(state)
+            .map_err(io_error_response)?
+            .duplicate_alias_by_email(email)
+            .map(str::to_owned),
+        _ => read_browser_account(state, Some(client), None)?.saved_alias,
+    };
+    if source.is_none() {
+        return Err(json_response(409, &ApiErrorBody {
+            error: "请在所选 Chrome 档案中登录已保存的账号后重检".into(),
+        }));
+    }
+    Ok(source)
+}
+
 pub(super) fn preview_account_switch_projects_response(
     state: &mut ApiState,
     body: &str,
@@ -175,20 +211,41 @@ pub(super) fn preview_account_switch_projects_response(
             alias,
         });
     }
+    let client = if request.extension_client.is_some() || extension_bridge_client_count(state) > 0 {
+        match state.resolve_extension_client(request.extension_client.as_ref()) {
+            Ok(client) => client,
+            Err(response) => return response,
+        }
+    } else {
+        None
+    };
+    let source = if client.is_some() {
+        match migration_source(state, client.as_ref(), true) {
+            Ok(source) => source,
+            Err(response) => return response,
+        }
+    } else {
+        None
+    };
     let task_id = normalized_optional_text(request.task_id);
-    if let Err(response) = start_alias_batch_task(
+    if let Err(response) = start_alias_batch_task_with_retry_payload(
         state,
         task_id.as_deref(),
         "预览项目迁移",
         std::slice::from_ref(&alias),
+        TaskRetryPayload {
+            extension_client: client,
+            ..Default::default()
+        },
     ) {
         return response;
     }
 
     let store = AccountStore::new(state.config.accounts_path());
     let project_migration_executor = state.project_migration_executor.clone();
-    match block_on_api(project_migration_executor.preview_projects(
+    match block_on_api(project_migration_executor.preview_from_account(
         &store,
+        source.as_deref(),
         &alias,
         state.secret_backend.as_ref(),
     )) {
@@ -216,7 +273,7 @@ pub(super) fn execute_account_switch_response(
     body: &str,
     now_unix: i64,
 ) -> ApiResponse {
-    let request: AccountSwitchExecuteRequest = match parse_json_request(body) {
+    let mut request: AccountSwitchExecuteRequest = match parse_json_request(body) {
         Ok(request) => request,
         Err(response) => return response,
     };
@@ -249,13 +306,21 @@ pub(super) fn execute_account_switch_response(
             .as_nanos();
         format!("account-switch-{stamp}")
     });
+    let extension_client = match state.resolve_extension_client(request.extension_client.as_ref()) {
+        Ok(client) => client,
+        Err(response) => return response,
+    };
     if request.migrate_projects {
-        let source = request.source_alias.clone().or_else(|| {
-            AccountStore::new(state.config.accounts_path())
-                .load()
-                .ok()
-                .and_then(|document| document.current)
-        });
+        let source = match migration_source(state, extension_client.as_ref(), false) {
+            Ok(source) => source,
+            Err(response) => return response,
+        };
+        if request.source_alias.is_some() && source != request.source_alias {
+            return json_response(409, &ApiErrorBody {
+                error: "当前账号已改变，请重新选择迁移项目".into(),
+            });
+        }
+        request.source_alias.clone_from(&source);
         if source.is_some_and(|source| {
             state.tasks.list_snapshots().iter().any(|task| {
                 task.locked_aliases.contains(&source)
@@ -297,6 +362,7 @@ pub(super) fn execute_account_switch_response(
         "执行无感换号扩展命令",
         std::slice::from_ref(&alias),
         TaskRetryPayload {
+            extension_client,
             migrate_projects: Some(request.migrate_projects),
             sync_skills: Some(request.sync_skills),
             project_ids: request.project_ids,
@@ -377,44 +443,46 @@ fn run_account_switch_background(
         return;
     }
 
-    let dependencies = shared_state.lock().ok().and_then(|mut state| {
-        let executor = state.extension_bridge_executor.clone()?;
-        let _ = state.tasks.append_log(
-            &task_id,
-            TaskLogLevel::Info,
-            "正在验证目标账号 Cookie 登录身份",
-        );
-        Some((
-            state.config.accounts_path(),
-            executor,
-            state.project_migration_executor.clone(),
-            state.secret_backend.clone(),
-            state.session_identity_validator.clone(),
-            state.metadata_refresher.clone(),
-            state.account_commit_lock(),
-        ))
-    });
-    let Some((
+    let control = TaskProjectMigrationControl::new(Arc::clone(&shared_state), task_id.clone());
+    let (
         accounts_path,
         executor,
         project_migration_executor,
         secret_backend,
         validator,
+        inspector,
         metadata_refresher,
         commit_lock,
-    )) = dependencies
-    else {
-        if let Ok(mut state) = shared_state.lock() {
-            fail_tracked_task(
-                &mut state,
-                Some(&task_id),
-                "extension bridge executor is not configured",
-            );
+    ) = {
+        let Ok(mut state) = shared_state.lock() else {
+            return;
+        };
+        let client = control.selection.extension_client.as_ref();
+        if !matches!(state.resolve_extension_client(client), Ok(current) if current.as_ref() == client) {
+            fail_tracked_task(&mut state, Some(&task_id), "所选 Chrome 档案已断开，请重新检测");
+            return;
         }
-        return;
+        let Some(executor) = state.extension_executor(client) else {
+            fail_tracked_task(&mut state, Some(&task_id), "请先连接 Chrome 扩展");
+            return;
+        };
+        let _ = state.tasks.append_log(
+            &task_id,
+            TaskLogLevel::Info,
+            "正在验证目标账号 Cookie 登录身份",
+        );
+        (
+            state.config.accounts_path(),
+            executor,
+            state.project_migration_executor.clone(),
+            state.secret_backend.clone(),
+            state.session_identity_validator.clone(),
+            client.map(|_| state.browser_profile_inspector.clone()),
+            state.metadata_refresher.clone(),
+            state.account_commit_lock(),
+        )
     };
 
-    let control = TaskProjectMigrationControl::new(Arc::clone(&shared_state), task_id.clone());
     let store = AccountStore::new(accounts_path);
     let result = block_on_api(execute_account_switch_with_commit_lock(
         &store,
@@ -424,6 +492,7 @@ fn run_account_switch_background(
             executor: executor.as_ref(),
             secret_backend: secret_backend.as_ref(),
             session_identity_validator: validator.as_ref(),
+            browser_profile_inspector: inspector.as_deref(),
             project_migration_executor: Some(project_migration_executor.as_ref()),
             project_migration_control: Some(&control),
             commit_lock: Some(&commit_lock),
@@ -477,6 +546,9 @@ fn run_account_switch_background(
             allow_recovery,
             result,
         );
+        if state.tasks.snapshot(&task_id).is_ok_and(|task| task.phase == ServiceTaskPhase::Failed) {
+            state.set_browser_account(control.selection.extension_client.as_ref(), None);
+        }
         state.take_background_jobs()
     } else {
         Vec::new()

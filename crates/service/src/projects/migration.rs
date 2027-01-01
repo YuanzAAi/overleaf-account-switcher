@@ -48,6 +48,10 @@ pub trait ProjectMigrationControl: Send + Sync {
         None
     }
 
+    fn current_alias<'a>(&self, document: &'a AccountsDocument) -> Option<&'a str> {
+        document.current.as_deref()
+    }
+
     fn is_cancel_requested(&self) -> bool {
         false
     }
@@ -183,6 +187,19 @@ pub trait ProjectMigrationExecutor {
         secret_backend: &(dyn SecretBackend + Send + Sync),
     ) -> Result<ProjectMigrationPreviewReport, ProjectMigrationError>;
 
+    async fn preview_from_account(
+        &self,
+        store: &AccountStore,
+        source: Option<&str>,
+        target_alias: &str,
+        secret_backend: &(dyn SecretBackend + Send + Sync),
+    ) -> Result<ProjectMigrationPreviewReport, ProjectMigrationError> {
+        if source.is_some() {
+            return Err(ProjectMigrationError::NoCurrentAccount);
+        }
+        self.preview_projects(store, target_alias, secret_backend).await
+    }
+
     async fn migrate_projects(
         &self,
         store: &AccountStore,
@@ -216,6 +233,16 @@ impl ProjectMigrationExecutor for ReqwestProjectMigrationExecutor {
         preview_project_migrations_with_reqwest_in_store(store, target_alias, secret_backend).await
     }
 
+    async fn preview_from_account(
+        &self,
+        store: &AccountStore,
+        source: Option<&str>,
+        target_alias: &str,
+        secret_backend: &(dyn SecretBackend + Send + Sync),
+    ) -> Result<ProjectMigrationPreviewReport, ProjectMigrationError> {
+        preview_from_account(store, source, target_alias, secret_backend).await
+    }
+
     async fn migrate_projects(
         &self,
         store: &AccountStore,
@@ -247,10 +274,18 @@ pub async fn preview_project_migrations_with_reqwest_in_store(
     target_alias: &str,
     secret_backend: &(dyn SecretBackend + Send + Sync),
 ) -> Result<ProjectMigrationPreviewReport, ProjectMigrationError> {
+    preview_from_account(store, None, target_alias, secret_backend).await
+}
+
+async fn preview_from_account(
+    store: &AccountStore,
+    source: Option<&str>,
+    target_alias: &str,
+    secret_backend: &(dyn SecretBackend + Send + Sync),
+) -> Result<ProjectMigrationPreviewReport, ProjectMigrationError> {
     let document = store.load().map_err(ProjectMigrationError::from_io)?;
-    let source_alias = document
-        .current
-        .as_deref()
+    let source_alias = source
+        .or(document.current.as_deref())
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or(ProjectMigrationError::NoCurrentAccount)?;
@@ -294,9 +329,8 @@ pub async fn migrate_projects_with_reqwest_in_store_controlled(
 ) -> Result<ProjectMigrationReport, ProjectMigrationError> {
     ensure_migration_not_cancelled(control)?;
     let document = store.load().map_err(ProjectMigrationError::from_io)?;
-    let source_alias = document
-        .current
-        .as_deref()
+    let source_alias = control
+        .current_alias(&document)
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or(ProjectMigrationError::NoCurrentAccount)?;

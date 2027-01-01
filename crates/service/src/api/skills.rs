@@ -476,14 +476,14 @@ pub(super) fn finish_switch(
     task_id: Option<&str>,
     report: &crate::AccountSwitchExecutionReport,
 ) -> serde_json::Value {
-    state.runtime.browser_account_email = report.plan.email.clone();
-    let mut result = serde_json::to_value(report).unwrap_or_default();
-    let synchronize = task_id
+    let selection = task_id
         .and_then(|id| state.tasks.snapshot(id).ok())
         .and_then(|task| task.retry_descriptor)
-        .and_then(|retry| retry.payload.sync_skills)
-        .unwrap_or(false);
-    if synchronize {
+        .map(|retry| retry.payload)
+        .unwrap_or_default();
+    state.set_browser_account(selection.extension_client.as_ref(), report.plan.email.clone());
+    let mut result = serde_json::to_value(report).unwrap_or_default();
+    if selection.sync_skills == Some(true) {
         let sync = sync_account(state, &report.plan.alias);
         if let Some(id) = task_id {
             for item in &sync["items"].as_array().cloned().unwrap_or_default() {

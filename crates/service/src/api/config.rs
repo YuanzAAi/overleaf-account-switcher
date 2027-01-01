@@ -41,6 +41,8 @@ pub struct ServiceConfigBody {
     pub extension_bridge_configured: bool,
     pub extension_bridge_connected: bool,
     pub extension_bridge_client_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extension_clients: Option<Vec<overleaf_browser::ExtensionClient>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -303,7 +305,10 @@ pub(super) fn record_usage(state: &ApiState, body: &str) -> super::ApiResponse {
 }
 
 pub(super) fn config_body(state: &ApiState) -> ServiceConfigBody {
-    let bridge_client_count = extension_bridge_client_count(state);
+    let extension_clients = state.extension_clients();
+    let bridge_client_count = extension_clients
+        .as_ref()
+        .map_or_else(|| extension_bridge_client_count(state), Vec::len);
     ServiceConfigBody {
         skills: super::skills::installations(state),
         telemetry: state.tasks.telemetry.status(),
@@ -331,6 +336,7 @@ pub(super) fn config_body(state: &ApiState) -> ServiceConfigBody {
         extension_bridge_configured: state.extension_bridge_executor.is_some(),
         extension_bridge_connected: bridge_client_count > 0,
         extension_bridge_client_count: bridge_client_count,
+        extension_clients,
     }
 }
 

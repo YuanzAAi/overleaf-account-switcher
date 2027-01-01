@@ -26,6 +26,7 @@ pub struct ChromeProfileSummary {
     pub email: Option<String>,
     pub profile_dir: String,
     pub cookie_store_present: bool,
+    pub last_active: bool,
 }
 
 pub fn chrome_user_data_dir_candidates() -> Vec<PathBuf> {
@@ -123,10 +124,8 @@ pub fn discover_chrome_profiles(
     let local_state = fs::read_to_string(&local_state_path)?;
     let value: Value = serde_json::from_str(&local_state)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let info_cache = value
-        .get("profile")
-        .and_then(|profile| profile.get("info_cache"))
-        .and_then(Value::as_object);
+    let info_cache = value["profile"]["info_cache"].as_object();
+    let last_active = value["profile"]["last_active_profiles"].as_array();
 
     let mut profiles = Vec::new();
     if let Some(info_cache) = info_cache {
@@ -167,6 +166,7 @@ pub fn discover_chrome_profiles(
                 email,
                 profile_dir: path_to_string(&profile_dir),
                 cookie_store_present,
+                last_active: last_active.is_some_and(|profiles| profiles.iter().any(|p| p == name)),
             });
         }
     }

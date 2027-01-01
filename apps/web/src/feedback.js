@@ -280,7 +280,7 @@ export function showConfirmDialog(options = {}) {
   modal.dataset.tone = tone;
   modal.hidden = false;
   window.setTimeout(() => {
-    if (submit) submit.focus();
+    (modal.querySelector("input") || submit)?.focus();
   }, 0);
 
   return new Promise((resolve) => {

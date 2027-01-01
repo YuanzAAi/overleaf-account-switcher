@@ -101,7 +101,8 @@ pub async fn detect_browser_profile_account(
     let saved_alias = user_info
         .email
         .as_deref()
-        .and_then(|email| saved_alias_by_email(document, email));
+        .and_then(|email| document.duplicate_alias_by_email(email))
+        .map(str::to_owned);
 
     Ok(BrowserProfileAccountReport {
         cookie_present: true,
@@ -110,14 +111,6 @@ pub async fn detect_browser_profile_account(
         saved_account_known: saved_alias.is_some(),
         saved_alias,
         cookie_expiry: cookie.expiration_date,
-    })
-}
-
-fn saved_alias_by_email(document: &AccountsDocument, email: &str) -> Option<String> {
-    let normalized = email.trim().to_ascii_lowercase();
-    document.accounts.iter().find_map(|(alias, record)| {
-        let record_email = record.email.as_deref()?.trim().to_ascii_lowercase();
-        (record_email == normalized).then(|| alias.clone())
     })
 }
 

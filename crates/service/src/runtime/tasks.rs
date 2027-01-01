@@ -264,6 +264,8 @@ pub struct TaskRetryDescriptor {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct TaskRetryPayload {
+    #[serde(skip)]
+    pub extension_client: Option<overleaf_browser::ExtensionClient>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub migrate_projects: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

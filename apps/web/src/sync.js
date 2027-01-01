@@ -16,8 +16,12 @@ import {
   syncAccountTaskLocks,
   syncVisibleSecretHints,
 } from "./accounts/list.js";
+import { closeMigrationSelection } from "./accounts/projects.js";
 import {
-  extensionBridgeConnected,
+  extensionTargetReady,
+  profilePlaceholder,
+  selectedExtensionClient,
+  updateExtensionSelection,
   renderBrowserProfiles,
   renderConfig,
   renderError,
@@ -32,6 +36,8 @@ import {
 import {
   browserProfileActions,
   browserProfileDiscoverySupported,
+  renderAccountSwitchCapabilityControls,
+  renderBrowserProfileCapabilityControls,
   renderServiceApiRoutes,
   taskActivePhases,
   taskEventsSupported,
@@ -69,10 +75,19 @@ import {
 import { resetRegistrationForm, setRegistrationStatus, syncRegistrationConcurrency, syncRegistrationFormLock, syncRegistrationSource } from "./registration.js";
 import { statusText } from "./format.js";
 
+let refreshWillDetect = false;
+let browserRevision = 0;
+
+function browserEndpoint(path) {
+  if (!state.config?.extension_clients) return path;
+  return `${path}?connection_id=${selectedExtensionClient()?.connection_id || 0}`;
+}
+
 export async function refresh({ detectBrowser = true, refreshSubscriptions = false, focusTask = true } = {}) {
   if (state.loading) return;
   cancelScheduledAccountStateRefresh();
   state.loading = true;
+  refreshWillDetect = detectBrowser;
   setRefreshEnabled(false);
   if (!state.accounts.length) {
     renderAccountsLoading();
@@ -85,6 +100,7 @@ export async function refresh({ detectBrowser = true, refreshSubscriptions = fal
     ensureTaskEventConnection(config && config.api_capabilities);
     renderExtensionStatus(config);
     renderOnboarding(config);
+    const initialRevision = browserRevision;
     const [
       dashboard,
       accounts,
@@ -96,8 +112,8 @@ export async function refresh({ detectBrowser = true, refreshSubscriptions = fal
       browserProfiles,
       tempProfilesPreview,
     ] = await Promise.all([
-      fetchJson(endpoints.dashboard),
-      fetchJson(endpoints.accounts),
+      fetchJson(browserEndpoint(endpoints.dashboard)),
+      fetchJson(browserEndpoint(endpoints.accounts)),
       fetchJson(endpoints.cards),
       fetchJson(endpoints.addresses),
       fetchOptionalJson(endpoints.currentAddress),
@@ -117,9 +133,10 @@ export async function refresh({ detectBrowser = true, refreshSubscriptions = fal
     state.browserProfiles = browserProfiles;
     state.tempProfilesPreview = tempProfilesPreview;
     state.accounts = Array.isArray(accounts) ? accounts : [];
+    if (initialRevision !== browserRevision) applyBrowserIdentity();
     state.selectedAddress = addressSummaryFromSelection(currentAddress);
-    renderConfig(config);
-    renderTopProfile(browserProfiles);
+    renderConfig(state.config);
+    renderTopProfile();
     renderBrowserProfiles(browserProfiles);
     renderTempProfilePreview(tempProfilesPreview);
     updateTasks(tasks, { updateDashboard: false, suppressAccountRefresh: true });
@@ -132,18 +149,19 @@ export async function refresh({ detectBrowser = true, refreshSubscriptions = fal
     renderAddresses(addresses);
     syncCurrentAddressDisplay(currentAddress);
     document.getElementById("last-updated").textContent = new Date().toLocaleString();
+    refreshWillDetect = false;
     if (detectBrowser) {
       await detectCurrentBrowserAccount({ silent: true });
-      state.dashboard = await fetchJson(endpoints.dashboard);
-      renderDashboard(state.dashboard, state.taskSummary);
     }
     if (refreshSubscriptions) {
       const aliases = state.accounts.filter((account) => account.cookie?.present).map((account) => account.alias).join(",");
       if (aliases) {
         await postTaskResult(endpoints.refreshSubscriptions, { aliases, task_id: makeTaskId("subscription-refresh", aliases) }, { focusTask });
+        const subscriptionRevision = browserRevision;
         [state.accounts, state.dashboard] = await Promise.all([
-          fetchJson(endpoints.accounts), fetchJson(endpoints.dashboard),
+          fetchJson(browserEndpoint(endpoints.accounts)), fetchJson(browserEndpoint(endpoints.dashboard)),
         ]);
+        if (subscriptionRevision !== browserRevision) applyBrowserIdentity();
         renderAccounts(state.accounts);
         renderDashboard(state.dashboard, state.taskSummary);
       }
@@ -162,6 +180,7 @@ export async function refresh({ detectBrowser = true, refreshSubscriptions = fal
       message: "详细原因已写入运行日志。",
     });
   } finally {
+    refreshWillDetect = false;
     state.loading = false;
     setRefreshEnabled(true);
   }
@@ -857,6 +876,7 @@ export async function postTaskResult(path, payload, options) {
 export function setRefreshEnabled(enabled) {
   const button = document.getElementById("refresh-button");
   button.disabled = !enabled;
+  document.getElementById("profile-redetect").disabled = !enabled;
   const label = enabled ? "刷新" : "刷新中";
   button.innerHTML = `
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
@@ -871,7 +891,9 @@ export function checkServiceHealth() {
   if (healthRequest) return healthRequest;
   // 日志流有独立连接，不能代替普通 HTTP 请求的响应检测。
   healthRequest = (async () => {
-    const previousBridgeConnected = extensionBridgeConnected();
+    const previousHealth = state.serviceHealth;
+    const previousConfig = state.config;
+    let targetChanged = false;
     const previousTelemetry = state.config?.telemetry;
     try {
       const [health, config] = await Promise.all([
@@ -879,7 +901,11 @@ export function checkServiceHealth() {
       ]);
       const skillsChanged = JSON.stringify(config.skills) !== JSON.stringify(state.config?.skills);
       if (previousTelemetry !== state.config?.telemetry) config.telemetry = state.config.telemetry;
+      const previousConnection = selectedExtensionClient()?.connection_id;
       state.config = config;
+      updateExtensionSelection();
+      targetChanged = previousConnection !== selectedExtensionClient()?.connection_id ||
+        Boolean(previousConfig?.extension_bridge_connected) !== Boolean(config.extension_bridge_connected);
       renderTelemetry(config);
       if (skillsChanged) {
         renderSkills(config);
@@ -895,9 +921,15 @@ export function checkServiceHealth() {
       renderStatus({ status: "unavailable" });
       return null;
     } finally {
-      if (previousBridgeConnected !== extensionBridgeConnected()) {
+      if (targetChanged) {
+        void refreshBrowserTarget(!refreshWillDetect);
+      } else if (previousHealth !== state.serviceHealth) {
+        renderTopProfile();
         if (state.accounts.length) renderAccounts(state.accounts);
-        syncAccountTaskLocks();
+        renderProfileControls();
+      } else if (JSON.stringify(previousConfig?.extension_clients) !== JSON.stringify(state.config?.extension_clients)) {
+        renderTopProfile();
+        if (state.dashboard) renderDashboard(state.dashboard, state.taskSummary);
       }
       healthRequest = null;
     }
@@ -941,21 +973,62 @@ export function renderStatus(health) {
   if (state.dashboard && previous !== state.serviceHealth) renderDashboard(state.dashboard, state.taskSummary);
 }
 
+function applyBrowserIdentity() {
+  const report = state.browserCurrentAccount;
+  state.accounts = state.accounts.map((account) => ({ ...account, is_current: account.alias === report?.saved_alias }));
+  if (state.dashboard) {
+    state.dashboard.current_alias = report?.saved_alias || null;
+    state.dashboard.current_email = report?.saved_alias ? report.email : null;
+    state.dashboard.browser_account_email = report?.email || null;
+  }
+}
+
+function renderBrowserIdentity() {
+  // 同一连接也可能换号。检测结果生效后，较早请求的卡片和仪表盘只更新其余字段。
+  browserRevision++;
+  applyBrowserIdentity();
+  renderTopProfile();
+  renderRuntimeHealthStrip(state.config);
+  if (state.dashboard) renderDashboard(state.dashboard, state.taskSummary);
+  if (state.accounts.length) renderAccounts(state.accounts);
+}
+
+function renderProfileControls() {
+  renderAccountSwitchCapabilityControls(state.config?.api_capabilities);
+  renderBrowserProfileCapabilityControls(state.config?.api_capabilities);
+  syncAccountTaskLocks();
+}
+
+export async function refreshBrowserTarget(detect = true) {
+  state.browserTargetRevision++;
+  closeMigrationSelection();
+  state.browserCurrentAccount = null;
+  state.browserCurrentAccountError = "";
+  document.getElementById("browser-account-status").textContent = "";
+  document.getElementById("switch-status").textContent = "";
+  document.getElementById("switch-project-preview-result").replaceChildren();
+  renderBrowserIdentity();
+  renderBrowserProfiles(state.browserProfiles);
+  renderProfileControls();
+  if (detect && extensionTargetReady()) await detectCurrentBrowserAccount({ silent: true });
+}
+
 export async function detectCurrentBrowserAccount({ status = null, refreshAfter = false, silent = false } = {}) {
+  const detection = ++browserRevision;
   if (!browserProfileActions().includes("detect-current-account")) {
     const message = "当前后端不支持检测浏览器账号";
     state.browserCurrentAccount = null;
     state.browserCurrentAccountError = message;
     if (status) status.textContent = message;
-    renderTopProfile(state.browserProfiles);
+    renderBrowserIdentity();
     return null;
   }
-  if (!extensionBridgeConnected()) {
-    const message = "需要 Chrome 扩展桥";
+  if (!extensionTargetReady()) {
+    const message = profilePlaceholder();
     state.browserCurrentAccount = null;
     state.browserCurrentAccountError = message;
     if (status) status.textContent = message;
-    renderTopProfile(state.browserProfiles);
+    renderBrowserIdentity();
     return null;
   }
 
@@ -963,27 +1036,26 @@ export async function detectCurrentBrowserAccount({ status = null, refreshAfter 
 
   try {
     const report = await postJson(endpoints.browserCurrentAccount, {
+      extension_client: selectedExtensionClient() || undefined,
       ...(silent ? {} : { task_id: makeTaskId("browser-current", "profile") }),
     });
+    if (detection !== browserRevision) return null;
     state.browserCurrentAccount = report;
-    state.accounts = state.accounts.map((account) => ({ ...account, is_current: account.alias === report.saved_alias }));
-    renderAccounts(state.accounts);
     state.browserCurrentAccountError = "";
     if (status) {
       status.textContent = report.saved_alias
         ? `${report.saved_alias} (${report.email || "-"})`
         : `未保存账号 ${report.email || "account"}`;
     }
-    renderTopProfile(state.browserProfiles);
+    renderBrowserIdentity();
     if (refreshAfter) {
       await refresh({ detectBrowser: false });
     }
     return report;
   } catch (error) {
+    if (detection !== browserRevision) return null;
     state.browserCurrentAccount = null;
     state.browserCurrentAccountError = "检测失败，请查看运行日志";
-    state.accounts = state.accounts.map((account) => ({ ...account, is_current: false }));
-    renderAccounts(state.accounts);
     if (!silent) reportUiOperationFailure({
       status,
       shortMessage: state.browserCurrentAccountError,
@@ -992,7 +1064,7 @@ export async function detectCurrentBrowserAccount({ status = null, refreshAfter 
       route: endpoints.browserCurrentAccount,
       error,
     });
-    renderTopProfile(state.browserProfiles);
+    renderBrowserIdentity();
     return null;
   }
 }
@@ -1005,6 +1077,6 @@ export async function detectBrowserAccount() {
   try {
     await detectCurrentBrowserAccount({ status, refreshAfter: true });
   } finally {
-    if (button) button.disabled = false;
+    if (button) button.disabled = !extensionTargetReady();
   }
 }

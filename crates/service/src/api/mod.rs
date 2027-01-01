@@ -22,7 +22,7 @@ use overleaf_browser::{
     is_owned_temp_profile_name, BrowserAutoLoginInput, BrowserAutomation, BrowserAutomationError,
     BrowserAutomationResult, CdpLoginState, CdpRegistrationState, CdpTrialPurchaseAvailability,
     ChromeProxyAttempt, ChromeProxyMode, ChromeProxyPolicy, CookieCapture, CredentialsLoginInput,
-    ExtensionBridgeWebSocketServer, ExtensionCommand, ExtensionResponse,
+    ExtensionBridgeWebSocketServer, ExtensionClient, ExtensionCommand, ExtensionResponse,
     LocalChromeAutomationConfig, LocalChromeBrowserAutomation, LocalChromeCdpSession, LoginResult,
     RegistrationInput, RegistrationResult, SecretText, StripeAddressInput, StripePaymentInput,
     OVERLEAF_SESSION_COOKIE_NAME, PROFILE_REMOVE_RETRY_ATTEMPTS, PROFILE_REMOVE_RETRY_DELAY_MS,
@@ -235,6 +235,7 @@ pub struct ApiState {
     account_commit_lock: Arc<StdMutex<()>>,
     prefetched_registration_address: Arc<StdMutex<Option<RegistrationAddressSelection>>>,
     pub extension_bridge_executor: Option<Arc<dyn AccountSwitchCommandExecutor + Send + Sync>>,
+    browser_accounts: BTreeMap<u64, String>,
     pub metadata_refresher: Arc<dyn AccountSessionMetadataRefresher + Send + Sync>,
     pub session_identity_validator: Arc<dyn AccountSessionIdentityValidator + Send + Sync>,
     pub browser_profile_inspector: Arc<dyn BrowserProfileSessionInspector + Send + Sync>,
@@ -430,6 +431,7 @@ impl ApiState {
             account_commit_lock: Arc::new(StdMutex::new(())),
             prefetched_registration_address: Arc::new(StdMutex::new(None)),
             extension_bridge_executor: default_extension_bridge_executor(),
+            browser_accounts: BTreeMap::new(),
             metadata_refresher: Arc::new(ReqwestAccountSessionMetadataRefresher),
             session_identity_validator: Arc::new(ReqwestAccountSessionIdentityValidator),
             browser_profile_inspector: Arc::new(ReqwestBrowserProfileSessionInspector),
@@ -627,6 +629,65 @@ impl AccountSwitchCommandExecutor for ExtensionBridgeWebSocketServer {
 
     fn extension_client_count_sync(&self) -> Option<usize> {
         Some(self.connected_client_count())
+    }
+
+    fn extension_clients(&self) -> Option<Vec<ExtensionClient>> {
+        Some(self.clients())
+    }
+
+    fn for_extension_client(
+        &self,
+        client: &ExtensionClient,
+    ) -> Option<Arc<dyn AccountSwitchCommandExecutor + Send + Sync>> {
+        Some(Arc::new(self.for_client(client)))
+    }
+}
+
+impl ApiState {
+    fn extension_clients(&self) -> Option<Vec<ExtensionClient>> {
+        self.extension_bridge_executor.as_ref()?.extension_clients()
+    }
+
+    fn resolve_extension_client(
+        &self,
+        requested: Option<&ExtensionClient>,
+    ) -> Result<Option<ExtensionClient>, ApiResponse> {
+        let Some(clients) = self.extension_clients() else {
+            if requested.is_none() && self.extension_bridge_executor.is_some() {
+                return Ok(None);
+            }
+            return Err(browser_profile_account_error_response(
+                BrowserProfileAccountError::ExtensionBridgeUnavailable,
+            ));
+        };
+        ExtensionClient::select(&clients, requested)
+            .map(|client| Some(client.clone()))
+            .map_err(|error| json_response(409, &ApiErrorBody { error: error.into() }))
+    }
+
+    fn extension_executor(
+        &self,
+        client: Option<&ExtensionClient>,
+    ) -> Option<Arc<dyn AccountSwitchCommandExecutor + Send + Sync>> {
+        let executor = self.extension_bridge_executor.as_ref()?;
+        match client {
+            Some(client) => executor.for_extension_client(client),
+            None => Some(executor.clone()),
+        }
+    }
+
+    fn set_browser_account(&mut self, client: Option<&ExtensionClient>, email: Option<String>) {
+        let Some(client) = client else {
+            self.runtime.browser_account_email = email;
+            return;
+        };
+        let clients = self.extension_clients().unwrap_or_default();
+        self.browser_accounts.retain(|id, _| clients.iter().any(|c| c.connection_id == *id));
+        if let Some(email) = email.filter(|_| clients.contains(client)) {
+            self.browser_accounts.insert(client.connection_id, email);
+        } else {
+            self.browser_accounts.remove(&client.connection_id);
+        }
     }
 }
 
@@ -940,6 +1001,7 @@ enum RemoteCleanupRemovalBatchStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct BrowserCurrentAccountRequest {
+    extension_client: Option<ExtensionClient>,
     #[serde(default)]
     task_id: Option<String>,
 }
@@ -1116,6 +1178,7 @@ struct TaskCancelRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct TaskRetryRequest {
     task_id: String,
+    extension_client: Option<ExtensionClient>,
     #[serde(default)]
     new_task_id: Option<String>,
     #[serde(default)]
@@ -1294,8 +1357,8 @@ pub fn handle_api_request_with_body_mut(
         (_, "/browser/profiles") => {
             json_response(200, &discover_chrome_profiles_from_environment())
         }
-        (_, "/dashboard") => dashboard_response(state, now_unix),
-        (_, "/accounts") => accounts_response(state, now_unix),
+        (_, "/dashboard") => dashboard_response(state, target, now_unix),
+        (_, "/accounts") => accounts_response(state, target, now_unix),
         (_, "/cards") => cards_response(state),
         (_, "/addresses") => addresses_response(state),
         (_, "/addresses/current") => json_response(200, &state.current_registration_address()),
@@ -1322,8 +1385,8 @@ pub fn handle_api_request_with_body_mut(
     }
 }
 
-fn dashboard_response(state: &ApiState, now_unix: i64) -> ApiResponse {
-    let runtime = runtime_state(state);
+fn dashboard_response(state: &ApiState, target: &str, now_unix: i64) -> ApiResponse {
+    let runtime = runtime_state(state, target);
     match load_display_accounts_with_runtime(state, &runtime) {
         Ok(document) => json_response(
             200,
@@ -1338,8 +1401,8 @@ fn dashboard_response(state: &ApiState, now_unix: i64) -> ApiResponse {
     }
 }
 
-fn accounts_response(state: &ApiState, now_unix: i64) -> ApiResponse {
-    match load_display_accounts(state) {
+fn accounts_response(state: &ApiState, target: &str, now_unix: i64) -> ApiResponse {
+    match load_display_accounts_with_runtime(state, &runtime_state(state, target)) {
         Ok(document) => json_response(
             200,
             &list_account_summaries_with_backend(
@@ -2254,47 +2317,59 @@ fn detect_browser_current_account_response(state: &mut ApiState, body: &str) -> 
         Err(response) => return response,
     };
     let task_id = normalized_optional_text(request.task_id);
-    state.runtime.browser_account_email = None;
-    if let Err(response) = start_task_if_requested(state, task_id.as_deref(), "读取当前浏览器账号")
-    {
+    let client = match state.resolve_extension_client(request.extension_client.as_ref()) {
+        Ok(client) => client,
+        Err(response) => return response,
+    };
+    if let Err(response) = start_alias_batch_task_with_retry_payload(
+        state,
+        task_id.as_deref(),
+        "读取当前浏览器账号",
+        &[],
+        TaskRetryPayload {
+            extension_client: client.clone(),
+            ..Default::default()
+        },
+    ) {
         return response;
     }
 
-    let Some(executor) = state.extension_bridge_executor.clone() else {
-        let error = BrowserProfileAccountError::ExtensionBridgeUnavailable;
-        fail_tracked_task(
-            state,
-            task_id.as_deref(),
-            browser_profile_account_error_message(&error),
-        );
-        return browser_profile_account_error_response(error);
-    };
-
-    let store = AccountStore::new(state.config.accounts_path());
-    let inspector = state.browser_profile_inspector.clone();
-    match block_on_api(detect_browser_profile_account_in_store(
-        &store,
-        executor.as_ref(),
-        inspector.as_ref(),
-    )) {
-        Ok(Ok(report)) => {
-            state.runtime.browser_account_email = report.email.clone();
+    match read_browser_account(state, client.as_ref(), task_id.as_deref()) {
+        Ok(report) => {
             complete_tracked_task(state, task_id.as_deref(), "当前浏览器账号已读取", &report);
             json_response(200, &report)
         }
-        Ok(Err(error)) => {
-            fail_tracked_task(
-                state,
-                task_id.as_deref(),
-                browser_profile_account_error_message(&error),
-            );
-            browser_profile_account_error_response(error)
-        }
-        Err(response) => {
-            fail_tracked_task(state, task_id.as_deref(), response.body.clone());
-            response
-        }
+        Err(response) => response,
     }
+}
+
+fn read_browser_account(
+    state: &mut ApiState,
+    client: Option<&ExtensionClient>,
+    task_id: Option<&str>,
+) -> Result<crate::BrowserProfileAccountReport, ApiResponse> {
+    state.set_browser_account(client, None);
+    let Some(executor) = state.extension_executor(client) else {
+        let error = BrowserProfileAccountError::ExtensionBridgeUnavailable;
+        fail_tracked_task(state, task_id, browser_profile_account_error_message(&error));
+        return Err(browser_profile_account_error_response(error));
+    };
+    let store = AccountStore::new(state.config.accounts_path());
+    let report = block_on_api(detect_browser_profile_account_in_store(
+        &store,
+        executor.as_ref(),
+        state.browser_profile_inspector.as_ref(),
+    ))
+    .inspect_err(|response| fail_tracked_task(state, task_id, response.body.clone()))?
+    .map_err(|error| {
+        fail_tracked_task(state, task_id, browser_profile_account_error_message(&error));
+        browser_profile_account_error_response(error)
+    })?;
+    state.resolve_extension_client(client).inspect_err(|_| {
+        fail_tracked_task(state, task_id, "所选 Chrome 档案已断开，请重新检测");
+    })?;
+    state.set_browser_account(client, report.email.clone());
+    Ok(report)
 }
 
 fn cancel_task_response(state: &mut ApiState, body: &str) -> ApiResponse {
@@ -2467,7 +2542,7 @@ fn retry_task_response(state: &mut ApiState, body: &str, now_unix: i64) -> ApiRe
             },
         );
     }
-    let Some(descriptor) = snapshot.retry_descriptor else {
+    let Some(mut descriptor) = snapshot.retry_descriptor else {
         return json_response(
             400,
             &ApiErrorBody {
@@ -2485,6 +2560,21 @@ fn retry_task_response(state: &mut ApiState, body: &str, now_unix: i64) -> ApiRe
         );
     }
 
+    if let (Some(original), Some(selected)) = (
+        descriptor.payload.extension_client.as_mut(),
+        request.extension_client,
+    ) {
+        let same_installation = original.client_id.is_some() && original.client_id == selected.client_id;
+        if *original != selected && !same_installation {
+            return json_response(
+                409,
+                &ApiErrorBody {
+                    error: "请切回原 Chrome 档案重试，或在当前档案中重新发起操作".into(),
+                },
+            );
+        }
+        *original = selected;
+    }
     let retry_task_id = next_retry_task_id(state, source_task_id, request.new_task_id, now_unix);
     if state.tasks.snapshot(&retry_task_id).is_ok() {
         return json_response(
@@ -2542,7 +2632,10 @@ fn retry_operation_from_descriptor(
 ) -> ApiResponse {
     let aliases_text = aliases.join(",");
     let body = match operation_kind {
-        TaskOperationKind::BrowserCurrentAccount => json!({ "task_id": retry_task_id }).to_string(),
+        TaskOperationKind::BrowserCurrentAccount => json!({
+            "task_id": retry_task_id,
+            "extension_client": payload.extension_client,
+        }).to_string(),
         TaskOperationKind::AccountGitTokenRefresh => {
             json!({ "aliases": aliases_text, "task_id": retry_task_id }).to_string()
         }
@@ -2556,7 +2649,12 @@ fn retry_operation_from_descriptor(
             let Some(alias) = single_retry_alias(aliases) else {
                 return invalid_retry_descriptor_response(operation_kind);
             };
-            json!({ "alias": alias, "task_id": retry_task_id }).to_string()
+            json!({
+                "alias": alias,
+                "extension_client": payload.extension_client,
+                "task_id": retry_task_id,
+            })
+            .to_string()
         }
         TaskOperationKind::AccountSwitchPlan => {
             let Some(alias) = single_retry_alias(aliases) else {
@@ -2577,6 +2675,7 @@ fn retry_operation_from_descriptor(
                 "alias": alias,
                 "migrate_projects": payload.migrate_projects.unwrap_or(false),
                 "sync_skills": payload.sync_skills.unwrap_or(false),
+                "extension_client": payload.extension_client,
                 "project_ids": payload.project_ids,
                 "source_alias": payload.source_alias,
                 "task_id": retry_task_id
@@ -5996,36 +6095,40 @@ fn load_accounts(state: &ApiState) -> io::Result<overleaf_storage::AccountsDocum
     AccountStore::new(state.config.accounts_path()).load()
 }
 
-fn load_display_accounts(state: &ApiState) -> io::Result<overleaf_storage::AccountsDocument> {
-    let runtime = runtime_state(state);
-    load_display_accounts_with_runtime(state, &runtime)
-}
-
 fn load_display_accounts_with_runtime(
     state: &ApiState,
     runtime: &DashboardRuntimeState,
 ) -> io::Result<overleaf_storage::AccountsDocument> {
     let mut document = load_accounts(state)?;
-    // 历史换号记录仍用于迁移；运行中标记仅依据本次浏览器身份。
-    document.current = runtime.browser_account_email.as_deref().and_then(|email| {
-        document.accounts.iter().find_map(|(alias, account)| {
-            account
-                .email
-                .as_deref()
-                .filter(|saved| saved.eq_ignore_ascii_case(email))
-                .map(|_| alias.clone())
-        })
-    });
+    document.current = runtime
+        .browser_account_email
+        .as_deref()
+        .and_then(|email| document.duplicate_alias_by_email(email))
+        .map(str::to_owned);
     Ok(document)
 }
 
-fn runtime_state(state: &ApiState) -> DashboardRuntimeState {
+fn runtime_state(state: &ApiState, target: &str) -> DashboardRuntimeState {
     let mut runtime = state.runtime.clone();
-    let bridge_client_count = extension_bridge_client_count(state);
+    let clients = state.extension_clients();
+    let bridge_client_count = clients
+        .as_ref()
+        .map_or_else(|| extension_bridge_client_count(state), Vec::len);
     runtime.extension_bridge_configured = state.extension_bridge_executor.is_some();
     runtime.extension_client_count = bridge_client_count;
     runtime.extension_connected = bridge_client_count > 0;
-    if !runtime.extension_connected {
+    if let Some(clients) = clients {
+        let selected = match query_param(target, "connection_id") {
+            Some(value) => value
+                .parse::<u64>()
+                .ok()
+                .and_then(|id| clients.iter().find(|c| c.connection_id == id))
+                .and_then(|client| ExtensionClient::select(&clients, Some(client)).ok()),
+            None => ExtensionClient::select(&clients, None).ok(),
+        };
+        runtime.browser_account_email = selected
+            .and_then(|client| state.browser_accounts.get(&client.connection_id).cloned());
+    } else if !runtime.extension_connected {
         runtime.browser_account_email = None;
     }
     runtime

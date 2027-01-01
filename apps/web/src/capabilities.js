@@ -2,7 +2,7 @@ import { formatTaskKey } from "./tasks/results.js";
 import { ACCOUNT_EXPORT_LAYOUT_MODES, state } from "./state.js";
 import { escapeAttr, escapeHtml } from "./format.js";
 
-import { extensionBridgeConnected, serviceHealthInfo } from "./settings.js";
+import { extensionBridgeConnected, extensionTargetReady, profilePlaceholder, serviceHealthInfo } from "./settings.js";
 import { syncAccountTaskLocks } from "./accounts/list.js";
 
 export function accountRowActions(capabilities = null) {
@@ -401,23 +401,19 @@ export function accountBulkActionTitle(action) {
   );
 }
 
+function setProfileAction(buttonId, supported) {
+  setButtonCapability(buttonId, supported);
+  const button = document.getElementById(buttonId);
+  if (!button || !supported) return;
+  button.disabled = !extensionTargetReady();
+  button.title = button.disabled ? profilePlaceholder() : "";
+}
+
 export function renderAccountSwitchCapabilityControls(capabilities) {
   const actions = accountSwitchActions(capabilities);
   setButtonCapability("switch-submit", actions.includes("plan"));
-  setButtonCapability("switch-project-preview", actions.includes("preview-projects"));
-  setButtonCapability("switch-execute", actions.includes("execute"));
-  const executeButton = document.getElementById("switch-execute");
-  if (executeButton && actions.includes("execute") && !extensionBridgeConnected()) {
-    executeButton.hidden = false;
-    executeButton.disabled = true;
-    executeButton.title = "Chrome 扩展桥连接后可用。";
-    const status = document.getElementById("switch-status");
-    if (status && !status.textContent) {
-      status.textContent = "执行换号需要 Chrome 扩展桥。";
-    }
-  } else if (executeButton) {
-    executeButton.title = "";
-  }
+  setProfileAction("switch-project-preview", actions.includes("preview-projects"));
+  setProfileAction("switch-execute", actions.includes("execute"));
 }
 
 export function renderAccountRemovalCapabilityControls(capabilities) {
@@ -505,19 +501,7 @@ export function renderAccountIoCapabilityControls(capabilities) {
 
 export function renderBrowserProfileCapabilityControls(capabilities) {
   const actions = browserProfileActions(capabilities);
-  setButtonCapability("detect-browser-account", actions.includes("detect-current-account"));
-  const button = document.getElementById("detect-browser-account");
-  if (button && actions.includes("detect-current-account") && !extensionBridgeConnected()) {
-    button.hidden = false;
-    button.disabled = true;
-    button.title = "Chrome 扩展桥连接后可用。";
-    const status = document.getElementById("browser-account-status");
-    if (status && !status.textContent) {
-      status.textContent = "需要扩展桥";
-    }
-  } else if (button) {
-    button.title = "";
-  }
+  setProfileAction("detect-browser-account", actions.includes("detect-current-account"));
 }
 
 export function renderRuntimeCapabilityControls(capabilities) {
