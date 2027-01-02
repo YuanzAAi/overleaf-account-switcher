@@ -14,9 +14,8 @@ use crate::account_secrets::{
     AccountSecretStoreError, AccountSecretWriteJournal,
 };
 use crate::account_session::{
-    apply_login_metadata, overleaf_session_expiry,
-    refresh_account_session_metadata_with_explicit_cookies, AccountSessionError,
-    AccountSessionRefreshReport, SubscriptionRefreshStatus,
+    apply_login_metadata, refresh_account_session_metadata_with_explicit_cookies,
+    AccountSessionError, AccountSessionRefreshReport, SubscriptionRefreshStatus,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -44,23 +43,6 @@ pub struct CredentialLoginReport {
     pub cookie_expiry: Option<i64>,
     pub metadata_status: CredentialMetadataStatus,
     pub metadata: Option<AccountSessionRefreshReport>,
-}
-
-pub(crate) fn credential_report_failure_message(report: &CredentialLoginReport) -> Option<String> {
-    if report.status == CredentialLoginStatus::SkippedDuplicateEmail {
-        return None;
-    }
-
-    if report.metadata_status == CredentialMetadataStatus::Refreshed
-        && report.metadata.as_ref().is_some_and(|metadata| {
-            metadata.subscription_refresh_status
-                != SubscriptionRefreshStatus::FailedButAccountUpdated
-        })
-    {
-        return None;
-    }
-
-    Some("账号凭据已保存，但 Cookie/订阅/使用状态未完整刷新，请稍后重试".to_string())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -117,9 +99,18 @@ impl AccountSessionMetadataRefresher for ReqwestAccountSessionMetadataRefresher 
         cookies: &BTreeMap<String, String>,
         now_unix: i64,
     ) -> Result<AccountSessionRefreshReport, AccountSessionError> {
-        let client = OverleafSessionClient::new(ReqwestSessionTransport::new(cookies.clone()));
-        refresh_account_session_metadata_with_explicit_cookies(document, alias, &client, now_unix)
+        let alias = alias.trim();
+        let mut transport = ReqwestSessionTransport::new(cookies.clone());
+        let user = transport
+            .fetch_user_info()
             .await
+            .map_err(|error| AccountSessionError::from_identity_session(alias, error))?;
+        let expiry = transport.session_expiry();
+        let client = OverleafSessionClient::new(transport);
+        refresh_account_session_metadata_with_explicit_cookies(
+            document, alias, &client, now_unix, Some((user, expiry)),
+        )
+        .await
     }
 }
 
@@ -135,8 +126,10 @@ where
         _cookies: &BTreeMap<String, String>,
         now_unix: i64,
     ) -> Result<AccountSessionRefreshReport, AccountSessionError> {
-        refresh_account_session_metadata_with_explicit_cookies(document, alias, self, now_unix)
-            .await
+        refresh_account_session_metadata_with_explicit_cookies(
+            document, alias, self, now_unix, None,
+        )
+        .await
     }
 }
 
@@ -282,7 +275,6 @@ where
     R: AccountSessionMetadataRefresher + Sync + ?Sized,
 {
     let cookies = cookies_to_map(&login.cookies);
-    let cookie_expiry = overleaf_session_expiry(&login.cookies);
     ensure_session_cookie(&cookies)?;
     if login
         .email
@@ -305,15 +297,13 @@ where
             CredentialLoginStatus::Imported
         }
     };
-    let metadata_result = metadata_refresher
+    let metadata = metadata_refresher
         .refresh_with_cookies(&mut staged_document, alias, &cookies, now_unix)
-        .await;
-    if let Err(error) = &metadata_result {
-        if is_identity_error(error) {
-            return Err(AccountCredentialError::from_session_identity(error.clone()));
-        }
-    }
-    let metadata = metadata_result.ok();
+        .await
+        .map_err(AccountCredentialError::from_session_identity)?;
+    let cookie_expiry = staged_document.accounts[alias]
+        .cookie_expiry
+        .map(|value| value as i64);
     Ok((
         staged_document,
         CredentialLoginReport {
@@ -322,11 +312,8 @@ where
             status,
             existing_alias: None,
             cookie_expiry,
-            metadata_status: metadata.as_ref().map_or(
-                CredentialMetadataStatus::FailedButAccountSaved,
-                credential_metadata_status,
-            ),
-            metadata,
+            metadata_status: credential_metadata_status(&metadata),
+            metadata: Some(metadata),
         },
     ))
 }
@@ -840,15 +827,6 @@ fn ensure_session_cookie(cookies: &BTreeMap<String, String>) -> Result<(), Accou
         .ok_or(AccountCredentialError::MissingSessionCookie)
 }
 
-fn is_identity_error(error: &AccountSessionError) -> bool {
-    matches!(
-        error,
-        AccountSessionError::InvalidSessionCookie { .. }
-            | AccountSessionError::EmailMismatch { .. }
-            | AccountSessionError::EmailBelongsToAnotherAlias { .. }
-    )
-}
-
 impl AccountCredentialError {
     fn from_io(error: std::io::Error) -> Self {
         Self::Io {
@@ -869,7 +847,10 @@ impl AccountCredentialError {
 
     fn from_session_identity(error: AccountSessionError) -> Self {
         Self::SessionIdentity {
-            message: format!("{error:?}"),
+            message: match error {
+                AccountSessionError::Session { message } => format!("未能核验登录身份：{message}"),
+                error => format!("{error:?}"),
+            },
         }
     }
 }

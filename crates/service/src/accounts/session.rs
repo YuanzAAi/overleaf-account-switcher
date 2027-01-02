@@ -8,7 +8,7 @@ use overleaf_api::session::{
 use overleaf_api::{
     SubscriptionState, SubscriptionStatus, TrialEligibility, TrialPlanAvailability,
 };
-use overleaf_browser::{CookieCapture, LoginResult};
+use overleaf_browser::{CookieCapture, LoginResult, SecretText};
 use overleaf_core::normalize_email;
 use overleaf_storage::{AccountRecord, AccountStore, AccountsDocument, SecretBackend};
 use serde::Serialize;
@@ -151,6 +151,16 @@ pub trait AccountSessionIdentityValidator {
         expected_email: Option<&str>,
         cookies: &BTreeMap<String, String>,
     ) -> Result<OverleafUserInfo, AccountSessionError>;
+
+    async fn validate_for_switch(
+        &self,
+        alias: &str,
+        record: &AccountRecord,
+        cookies: &BTreeMap<String, String>,
+    ) -> Result<Option<(SecretText, i64)>, AccountSessionError> {
+        self.validate(alias, record.email.as_deref(), cookies).await?;
+        Ok(None)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -166,6 +176,30 @@ impl AccountSessionIdentityValidator for ReqwestAccountSessionIdentityValidator 
     ) -> Result<OverleafUserInfo, AccountSessionError> {
         let client = OverleafSessionClient::new(ReqwestSessionTransport::new(cookies.clone()));
         validate_session_identity(alias, expected_email, &client).await
+    }
+
+    async fn validate_for_switch(
+        &self,
+        alias: &str,
+        record: &AccountRecord,
+        cookies: &BTreeMap<String, String>,
+    ) -> Result<Option<(SecretText, i64)>, AccountSessionError> {
+        let mut transport = ReqwestSessionTransport::new(cookies.clone());
+        let user = transport
+            .renew_session()
+            .await
+            .map_err(|error| AccountSessionError::from_identity_session(alias, error))?;
+        check_session_identity(
+            alias, record.email.as_deref(), record.user_id.as_deref(), &user,
+        )?;
+        if record.email.is_none() && record.user_id.is_none() {
+            return Ok(None);
+        }
+        Ok(transport
+            .cookies()
+            .get(overleaf_api::OVERLEAF_SESSION_COOKIE)
+            .zip(transport.session_expiry())
+            .map(|(value, expiry)| (SecretText::new(value.clone()), expiry)))
     }
 }
 
@@ -217,25 +251,6 @@ pub async fn refresh_account_session_metadata<T: SessionTransport>(
     client: &OverleafSessionClient<T>,
     now_unix: i64,
 ) -> Result<AccountSessionRefreshReport, AccountSessionError> {
-    refresh_account_session_metadata_internal(document, alias, client, now_unix, true).await
-}
-
-pub(crate) async fn refresh_account_session_metadata_with_explicit_cookies<T: SessionTransport>(
-    document: &mut AccountsDocument,
-    alias: &str,
-    client: &OverleafSessionClient<T>,
-    now_unix: i64,
-) -> Result<AccountSessionRefreshReport, AccountSessionError> {
-    refresh_account_session_metadata_internal(document, alias, client, now_unix, false).await
-}
-
-async fn refresh_account_session_metadata_internal<T: SessionTransport>(
-    document: &mut AccountsDocument,
-    alias: &str,
-    client: &OverleafSessionClient<T>,
-    now_unix: i64,
-    require_saved_cookies: bool,
-) -> Result<AccountSessionRefreshReport, AccountSessionError> {
     let alias = alias.trim();
     let existing =
         document
@@ -244,13 +259,43 @@ async fn refresh_account_session_metadata_internal<T: SessionTransport>(
             .ok_or_else(|| AccountSessionError::AccountAliasNotFound {
                 alias: alias.to_string(),
             })?;
-    if require_saved_cookies && existing.cookie_refs.is_empty() {
+    if existing.cookie_refs.is_empty() {
         return Err(AccountSessionError::MissingCookies {
             alias: alias.to_string(),
         });
     }
 
-    let user_info = validate_session_identity(alias, existing.email.as_deref(), client).await?;
+    refresh_account_session_metadata_with_explicit_cookies(document, alias, client, now_unix, None)
+        .await
+}
+
+pub(crate) async fn refresh_account_session_metadata_with_explicit_cookies<T: SessionTransport>(
+    document: &mut AccountsDocument,
+    alias: &str,
+    client: &OverleafSessionClient<T>,
+    now_unix: i64,
+    identity: Option<(OverleafUserInfo, Option<i64>)>,
+) -> Result<AccountSessionRefreshReport, AccountSessionError> {
+    let alias = alias.trim();
+    let existing = document
+        .accounts
+        .get(alias)
+        .ok_or_else(|| AccountSessionError::AccountAliasNotFound {
+            alias: alias.to_string(),
+        })?;
+    let (user_info, expiry) = match identity {
+        Some(identity) => identity,
+        None => {
+            let user = client
+                .fetch_user_info()
+                .await
+                .map_err(|error| AccountSessionError::from_identity_session(alias, error))?;
+            (user, None)
+        }
+    };
+    check_session_identity(
+        alias, existing.email.as_deref(), existing.user_id.as_deref(), &user_info,
+    )?;
     if let Some(fetched_email) = user_info.email.as_deref() {
         validate_fetched_email(document, alias, fetched_email)?;
     }
@@ -268,8 +313,9 @@ async fn refresh_account_session_metadata_internal<T: SessionTransport>(
     if let Some(user_id) = user_info.user_id {
         record.user_id = Some(user_id);
     }
-    record.last_login_at = Some(now_unix as f64);
-
+    if let Some(expiry) = expiry {
+        record.cookie_expiry = Some(expiry as f64);
+    }
     let refresh_status = match subscription {
         Ok(status) => {
             apply_subscription_status(record, status);
@@ -496,6 +542,16 @@ pub async fn validate_session_identity<T: SessionTransport>(
         .fetch_user_info()
         .await
         .map_err(|error| AccountSessionError::from_identity_session(alias, error))?;
+    check_session_identity(alias, expected_email, None, &user_info)?;
+    Ok(user_info)
+}
+
+pub(crate) fn check_session_identity(
+    alias: &str,
+    expected_email: Option<&str>,
+    expected_user_id: Option<&str>,
+    user_info: &OverleafUserInfo,
+) -> Result<(), AccountSessionError> {
     if user_info.email.is_none() && user_info.user_id.is_none() {
         return Err(AccountSessionError::InvalidSessionCookie {
             alias: alias.to_string(),
@@ -510,11 +566,19 @@ pub async fn validate_session_identity<T: SessionTransport>(
             });
         }
     } else if expected_email.is_some() {
-        return Err(AccountSessionError::InvalidSessionCookie {
-            alias: alias.to_string(),
+        return Err(AccountSessionError::Session {
+            message: "暂时无法核验登录邮箱".into(),
         });
     }
-    Ok(user_info)
+    if expected_user_id.is_some() && expected_user_id != user_info.user_id.as_deref() {
+        let message = if user_info.user_id.is_some() {
+            "登录用户 ID 与已保存账号不一致，请核对账号"
+        } else {
+            "暂时无法核验登录用户 ID"
+        };
+        return Err(AccountSessionError::Session { message: message.into() });
+    }
+    Ok(())
 }
 
 pub async fn refresh_saved_account_sessions_in_store_with_backend(
@@ -613,6 +677,9 @@ pub(crate) async fn refresh_saved_account_session_with_commit_lock(
     }
     if result.is_ok() {
         let updated = &snapshot.accounts[alias];
+        if record.cookie_expiry == original.cookie_expiry {
+            record.cookie_expiry = updated.cookie_expiry;
+        }
         merge_account_session_metadata(record, updated);
     } else {
         record.subscription_status = Some("unknown".into());
@@ -627,41 +694,56 @@ pub(crate) async fn refresh_saved_account_session_with_commit_lock(
 
 pub(crate) struct AccountSessionSnapshot {
     original: AccountRecord,
-    cookies: Option<BTreeMap<String, String>>,
-    session_cookie: Option<String>,
+    cookies: Result<BTreeMap<String, String>, AccountSessionError>,
+    fallback_session_cookie: Option<String>,
 }
 
 impl AccountSessionSnapshot {
+    pub(crate) fn from_cookies(record: &AccountRecord, cookies: BTreeMap<String, String>) -> Self {
+        Self {
+            original: record.clone(),
+            cookies: Ok(cookies),
+            fallback_session_cookie: None,
+        }
+    }
+
     pub(crate) fn capture(
         record: &AccountRecord,
         alias: &str,
         backend: &dyn SecretBackend,
     ) -> Self {
-        let cookies =
-            crate::account_secrets::resolve_account_cookies_for_recovery(record, alias, backend)
-                .ok();
-        let session_cookie = cookies
-            .as_ref()
-            .and_then(|cookies| cookies.get(overleaf_api::OVERLEAF_SESSION_COOKIE))
-            .cloned()
-            .or_else(|| {
-                crate::account_secrets::read_account_cookie_secret_for_recovery(
-                    record,
-                    alias,
-                    overleaf_api::OVERLEAF_SESSION_COOKIE,
-                    backend,
-                )
-                .ok()
-            });
+        let error = match crate::account_secrets::resolve_account_cookies_for_recovery(
+            record, alias, backend,
+        ) {
+            Ok(cookies) => return Self::from_cookies(record, cookies),
+            Err(error) => error,
+        };
         Self {
             original: record.clone(),
-            cookies,
-            session_cookie,
+            cookies: Err(error.into()),
+            fallback_session_cookie: crate::account_secrets::read_account_cookie_secret_for_recovery(
+                record,
+                alias,
+                overleaf_api::OVERLEAF_SESSION_COOKIE,
+                backend,
+            )
+            .ok(),
         }
     }
 
-    pub(crate) fn cookies(&self) -> Option<&BTreeMap<String, String>> {
-        self.cookies.as_ref()
+    pub(crate) fn cookies(&self) -> Result<&BTreeMap<String, String>, AccountSessionError> {
+        self.cookies.as_ref().map_err(Clone::clone)
+    }
+
+    pub(crate) fn session_cookie(&self) -> Option<&String> {
+        self.cookies
+            .as_ref()
+            .ok()?
+            .get(overleaf_api::OVERLEAF_SESSION_COOKIE)
+    }
+
+    pub(crate) fn record(&self) -> &AccountRecord {
+        &self.original
     }
 
     pub(crate) fn matches(
@@ -670,18 +752,24 @@ impl AccountSessionSnapshot {
         alias: &str,
         backend: &dyn SecretBackend,
     ) -> bool {
-        record.email == self.original.email
-            && record.created_at == self.original.created_at
-            && record.cookie_refs == self.original.cookie_refs
-            && record.cookie_updated_at == self.original.cookie_updated_at
-            && crate::account_secrets::read_account_cookie_secret_for_recovery(
-                record,
-                alias,
-                overleaf_api::OVERLEAF_SESSION_COOKIE,
-                backend,
-            )
-            .ok()
-                == self.session_cookie
+        if record.email != self.original.email
+            || record.created_at != self.original.created_at
+            || record.cookie_refs != self.original.cookie_refs
+            || record.cookie_updated_at != self.original.cookie_updated_at
+        {
+            return false;
+        }
+        let expected = self.session_cookie().or(self.fallback_session_cookie.as_ref());
+        match crate::account_secrets::read_account_cookie_secret_for_recovery(
+            record,
+            alias,
+            overleaf_api::OVERLEAF_SESSION_COOKIE,
+            backend,
+        ) {
+            Ok(value) => Some(&value) == expected,
+            Err(AccountSecretStoreError::Missing { .. }) => expected.is_none(),
+            Err(_) => false,
+        }
     }
 }
 
@@ -845,7 +933,7 @@ fn subscription_state_key(state: &SubscriptionState) -> &'static str {
 }
 
 impl AccountSessionError {
-    fn from_io(error: std::io::Error) -> Self {
+    pub(crate) fn from_io(error: std::io::Error) -> Self {
         Self::Io {
             message: error.to_string(),
         }
@@ -857,11 +945,11 @@ impl AccountSessionError {
         }
     }
 
-    fn from_identity_session(alias: &str, error: SessionError) -> Self {
+    pub(crate) fn from_identity_session(alias: &str, error: SessionError) -> Self {
         match error {
             SessionError::MissingUserInfo
             | SessionError::Http(overleaf_api::session::SessionHttpError {
-                status: 401 | 403,
+                status: 401,
                 ..
             }) => Self::InvalidSessionCookie {
                 alias: alias.to_string(),

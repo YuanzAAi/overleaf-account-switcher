@@ -88,7 +88,6 @@ use crate::account_browser::{
     open_account_browser_login_with_session, open_account_browser_login_with_store_backend,
     open_account_browser_logins_in_store_with_recovery_backend,
 };
-use crate::account_credentials::credential_report_failure_message;
 use crate::account_git_token::apply_git_token_page_state_in_store_with_backend;
 use crate::account_password_change::save_confirmed_password_change_in_store_with_backend;
 use crate::account_registration::validate_registration_input;
@@ -96,7 +95,7 @@ use crate::{
     account_secret_for_copy_with_backend, add_account_from_login_result_in_store_with_backend,
     add_card_from_line_in_store_with_backend,
     change_account_overleaf_password_in_store_with_backend, dashboard_summary_with_backend,
-    detect_browser_profile_account_in_store, ensure_registration_result_artifacts,
+    ensure_registration_result_artifacts,
     export_accounts_to_directory_with_backend, export_accounts_to_json_with_backend,
     fetch_address_into_store, generate_account_git_token_with_browser_in_store_with_backend,
     has_reusable_git_token, health, inspect_account_trial_eligibility,
@@ -796,6 +795,8 @@ struct CredentialAddRequest {
 struct CredentialRefreshRequest {
     aliases: String,
     passwords: String,
+    #[serde(default)]
+    sync_skills: bool,
     #[serde(default)]
     task_id: Option<String>,
 }
@@ -2368,9 +2369,12 @@ fn read_browser_account(
         fail_tracked_task(state, task_id, browser_profile_account_error_message(&error));
         return Err(browser_profile_account_error_response(error));
     };
-    let store = AccountStore::new(state.config.accounts_path());
-    let report = block_on_api(detect_browser_profile_account_in_store(
-        &store,
+    let document = load_accounts(state).map_err(|error| {
+        fail_tracked_task(state, task_id, error.to_string());
+        io_error_response(error)
+    })?;
+    let (mut report, renewal) = block_on_api(crate::browser_profile::inspect_browser_profile_account(
+        &document,
         executor.as_ref(),
         state.browser_profile_inspector.as_ref(),
     ))
@@ -2382,8 +2386,39 @@ fn read_browser_account(
     state.resolve_extension_client(client).inspect_err(|_| {
         fail_tracked_task(state, task_id, "所选 Chrome 档案已断开，请重新检测");
     })?;
+    if client.is_some_and(|client| !client.incognito) {
+        if let (Some(alias), Some((snapshot, expiry))) = (report.saved_alias.as_deref(), renewal) {
+            if save_browser_session_expiry(state, alias, &snapshot, expiry).is_some() {
+                report.cookie_expiry = Some(expiry as f64);
+            }
+        }
+    }
     state.set_browser_account(client, report.email.clone());
     Ok(report)
+}
+
+fn save_browser_session_expiry(
+    state: &ApiState,
+    alias: &str,
+    snapshot: &crate::account_session::AccountSessionSnapshot,
+    expiry: i64,
+) -> Option<()> {
+    // 已持有 API 状态锁，不能反向等待提交锁；迁移预览也可能已持有该锁。
+    let _guard = state.account_commit_lock.try_lock().ok()?;
+    let store = AccountStore::new(state.config.accounts_path());
+    let mut document = store.load().ok()?;
+    let record = document.accounts.get_mut(alias)?;
+    if !snapshot.matches(record, alias, state.secret_backend.as_ref())
+        || record.user_id != snapshot.record().user_id
+        || record.cookie_expiry != snapshot.record().cookie_expiry
+    {
+        return None;
+    }
+    if record.cookie_expiry != Some(expiry as f64) {
+        record.cookie_expiry = Some(expiry as f64);
+        store.save(&document).ok()?;
+    }
+    Some(())
 }
 
 fn cancel_task_response(state: &mut ApiState, body: &str) -> ApiResponse {
@@ -3244,6 +3279,11 @@ fn refresh_credentials_response(state: &mut ApiState, body: &str, now_unix: i64)
         );
     }
 
+    let linked = if request.sync_skills {
+        skills::SkillSession::capture(state, &document, &aliases)
+    } else {
+        None
+    };
     if let (Some(task_id), Some(local_chrome)) =
         (task_id.as_deref(), state.local_chrome_browser.clone())
     {
@@ -3251,7 +3291,10 @@ fn refresh_credentials_response(state: &mut ApiState, body: &str, now_unix: i64)
             state,
             task_id,
             plans,
-            CredentialBrowserBatchCompletion::Standard,
+            linked.map_or(
+                CredentialBrowserBatchCompletion::Standard,
+                CredentialBrowserBatchCompletion::RefreshSkills,
+            ),
             local_chrome,
             now_unix,
         );
@@ -3276,6 +3319,9 @@ fn refresh_credentials_response(state: &mut ApiState, body: &str, now_unix: i64)
         progress,
     )) {
         Ok(report) => {
+            if let Some(linked) = linked {
+                linked.refresh(state, task_id.as_deref(), &report);
+            }
             finish_credential_batch_task(state, task_id.as_deref(), "账号密码刷新 Cookie", &report);
             json_response(200, &report)
         }
@@ -3772,31 +3818,9 @@ async fn add_credential_accounts_in_store(
         };
 
         ordered_items[offset] = Some(match result {
-            Ok(item_report) => {
-                let (item, completed, failure_message) =
-                    classify_credential_batch_item(&mut report, item_report);
-                if let Some(progress) = progress.as_mut() {
-                    if completed {
-                        progress.finished(
-                            index,
-                            &account.alias,
-                            TaskLogLevel::Info,
-                            "登录并保存完成",
-                        );
-                    } else {
-                        let detail = failure_message
-                            .as_deref()
-                            .unwrap_or("Cookie/订阅/使用状态未完整刷新");
-                        progress.finished(
-                            index,
-                            &account.alias,
-                            TaskLogLevel::Warning,
-                            &format!("未完成：{detail}"),
-                        );
-                    }
-                }
-                item
-            }
+            Ok(item_report) => classify_credential_batch_item(
+                &mut report, item_report, progress.as_mut(), index, "登录并保存完成",
+            ),
             Err(error) => {
                 let error = account_credential_error_message(&error);
                 report.failed_count += 1;
@@ -3882,31 +3906,9 @@ async fn refresh_credential_accounts_in_store(
         };
 
         ordered_items[offset] = Some(match result {
-            Ok(item_report) => {
-                let (item, completed, failure_message) =
-                    classify_credential_batch_item(&mut report, item_report);
-                if let Some(progress) = progress.as_mut() {
-                    if completed {
-                        progress.finished(
-                            index,
-                            &plan.alias,
-                            TaskLogLevel::Info,
-                            "Cookie 刷新完成",
-                        );
-                    } else {
-                        let detail = failure_message
-                            .as_deref()
-                            .unwrap_or("Cookie/订阅/使用状态未完整刷新");
-                        progress.finished(
-                            index,
-                            &plan.alias,
-                            TaskLogLevel::Warning,
-                            &format!("未完成：{detail}"),
-                        );
-                    }
-                }
-                item
-            }
+            Ok(item_report) => classify_credential_batch_item(
+                &mut report, item_report, progress.as_mut(), index, "Cookie 刷新完成",
+            ),
             Err(error) => {
                 let error = account_credential_error_message(&error);
                 report.failed_count += 1;

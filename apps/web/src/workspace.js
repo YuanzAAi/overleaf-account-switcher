@@ -41,6 +41,7 @@ import {
   setSelectedAliases,
   syncAccountFilterControls,
   syncAccountSelectionInputs,
+  syncAccountSwitchLabels,
 } from "./accounts/list.js";
 import { showOnboarding } from "./settings.js";
 import { copyAccountEmail, copyAccountSecret, handleAccountAction } from "./accounts/actions.js";
@@ -1299,12 +1300,11 @@ export function collectPasswordTargetList(tool) {
   return { aliases, passwords };
 }
 
-export function syncToolbarMigrationOption(event) {
-  const checked = Boolean(event.currentTarget && event.currentTarget.checked);
-  const switchMigrate = document.getElementById("switch-migrate");
-  if (switchMigrate) switchMigrate.checked = checked;
+export function setSwitchMigration(checked) {
+  document.getElementById("account-toolbar-migrate").checked = checked;
+  document.getElementById("switch-migrate").checked = checked;
   renderAccountWorkbenchHeader();
-  renderAccounts(state.accounts);
+  syncAccountSwitchLabels();
 }
 
 export function accountToolbarMigratesProjects() {

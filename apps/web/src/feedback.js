@@ -277,6 +277,17 @@ export function showConfirmDialog(options = {}) {
     points.innerHTML = items.map((item) => `<li>${escapeHtml(item)}</li>`).join("");
   }
 
+  let check;
+  if (options.requiredCheck) {
+    const label = document.createElement("label");
+    label.className = "check-row";
+    label.innerHTML = `<input type="checkbox" class="ui-checkbox" autocomplete="off">${escapeHtml(options.requiredCheck)}`;
+    check = label.querySelector("input");
+    submit.disabled = true;
+    check.onchange = () => { submit.disabled = !check.checked; };
+    points.after(label);
+  }
+
   modal.dataset.tone = tone;
   modal.hidden = false;
   window.setTimeout(() => {
@@ -284,7 +295,13 @@ export function showConfirmDialog(options = {}) {
   }, 0);
 
   return new Promise((resolve) => {
-    state.confirmDialogResolver = resolve;
+    state.confirmDialogResolver = (confirmed) => {
+      if (check) {
+        check.parentElement.remove();
+        submit.disabled = false;
+      }
+      resolve(confirmed && (!check || check.checked));
+    };
   });
 }
 

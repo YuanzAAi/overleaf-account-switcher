@@ -185,12 +185,49 @@ impl ReqwestSessionTransport {
 
     // 仅在本次账号操作内复用身份页，后续 CSRF 和订阅解析无需重复下载。
     pub async fn fetch_user_info(&mut self) -> SessionResult<OverleafUserInfo> {
+        self.fetch_identity().await.map(|(user, _)| user)
+    }
+
+    async fn fetch_identity(&mut self) -> SessionResult<(OverleafUserInfo, Option<(String, i64)>)> {
         self.project_page = None;
-        let response = self.get(&project_page_request()).await?;
-        ensure_session_success(response.status, &response.body)?;
-        let user =
-            parse_user_info_from_page(&response.body).ok_or(SessionError::MissingUserInfo)?;
+        let response = self.send_get(&project_page_request()).await?;
+        let renewal = session_renewal(&response);
+        let response = read_session_page(response).await?;
+        let user = session_page_identity(&response)?;
         self.project_page = Some(response);
+        if let Some((value, expiry)) = renewal {
+            if self.cookies.get(crate::OVERLEAF_SESSION_COOKIE) != Some(&value) {
+                return Ok((user, Some((value, expiry))));
+            }
+            self.session_expiry = Some(expiry);
+        }
+        Ok((user, None))
+    }
+
+    pub async fn renew_session(&mut self) -> SessionResult<OverleafUserInfo> {
+        let (user, replacement) = self.fetch_identity().await?;
+        let (Some((value, expiry)), Some(email)) = (replacement, user.email.as_deref()) else {
+            return Ok(user);
+        };
+        // 身份页只证明请求携带的会话。新值必须独立核验，且不跟随连续轮换。
+        let mut candidate = Self::new(BTreeMap::from([(
+            crate::OVERLEAF_SESSION_COOKIE.to_string(),
+            value,
+        )]));
+        let Ok((verified, None)) = candidate.fetch_identity().await else {
+            return Ok(user);
+        };
+        if verified
+            .email
+            .as_deref()
+            .is_some_and(|actual| actual.eq_ignore_ascii_case(email))
+            && verified.user_id == user.user_id
+            && expiry > unix_seconds()
+        {
+            self.cookies.extend(candidate.cookies);
+            self.session_expiry = candidate.session_expiry.or(Some(expiry));
+            self.project_page = candidate.project_page;
+        }
         Ok(user)
     }
 
@@ -209,23 +246,8 @@ impl ReqwestSessionTransport {
     }
 
     fn capture_response_cookies(&mut self, response: &reqwest::Response) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs() as i64;
-        for value in response.headers().get_all(reqwest::header::SET_COOKIE) {
-            let Ok(value) = value.to_str() else { continue };
-            let Ok(cookie) = cookie::Cookie::parse(value) else {
-                continue;
-            };
-            let expiry = cookie
-                .max_age()
-                .map(|age| now.saturating_add(age.whole_seconds()))
-                .or_else(|| {
-                    cookie
-                        .expires_datetime()
-                        .map(|value| value.unix_timestamp())
-                });
+        let now = unix_seconds();
+        for (cookie, expiry) in response_cookies(response, now) {
             if cookie.name() == crate::OVERLEAF_SESSION_COOKIE {
                 self.session_expiry = expiry;
             }
@@ -522,6 +544,85 @@ impl ReqwestSessionTransport {
             headers,
         })
     }
+
+    async fn send_get(
+        &self,
+        request: &SessionPageRequest,
+    ) -> Result<reqwest::Response, SessionTransportError> {
+        let prepared = self.prepare_request(request).map_err(|err| match err {
+            SessionError::Transport(err) => err,
+            other => SessionTransportError::new(other.to_string()),
+        })?;
+
+        self.client
+            .get(&prepared.url)
+            .timeout(std::time::Duration::from_secs(20))
+            .headers(
+                header_map_from_strings(&prepared.headers)
+                    .map_err(SessionTransportError::invalid_header)?,
+            )
+            .send()
+            .await
+            .map_err(|err| SessionTransportError::new(err.to_string()))
+    }
+}
+
+fn unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+fn response_cookies(
+    response: &reqwest::Response,
+    now: i64,
+) -> impl Iterator<Item = (cookie::Cookie<'_>, Option<i64>)> {
+    response
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .into_iter()
+        .filter_map(move |value| {
+            let cookie = cookie::Cookie::parse(value.to_str().ok()?).ok()?;
+            let expiry = cookie
+                .max_age()
+                .map(|age| now.saturating_add(age.whole_seconds()))
+                .or_else(|| cookie.expires_datetime().map(|date| date.unix_timestamp()));
+            Some((cookie, expiry))
+        })
+}
+
+fn session_renewal(response: &reqwest::Response) -> Option<(String, i64)> {
+    if !response.status().is_success() || response.url().as_str() != "https://www.overleaf.com/project" {
+        return None;
+    }
+    let now = unix_seconds();
+    let mut sessions = response_cookies(response, now)
+        .filter(|(cookie, _)| cookie.name() == crate::OVERLEAF_SESSION_COOKIE);
+    let (cookie, expiry) = sessions.next()?;
+    if sessions.next().is_some()
+        || cookie.value().trim().is_empty()
+        || cookie.path().is_some_and(|path| path != "/")
+        || cookie
+            .domain()
+            .is_some_and(|domain| !matches!(domain, "overleaf.com" | "www.overleaf.com"))
+    {
+        return None;
+    }
+    let expiry = expiry.filter(|expiry| *expiry > now)?;
+    Some((cookie.value().to_string(), expiry))
+}
+
+async fn read_session_page(
+    response: reqwest::Response,
+) -> Result<SessionPageResponse, SessionTransportError> {
+    let status = response.status().as_u16();
+    let effective_url = response.url().as_str().to_string();
+    let body = response
+        .text()
+        .await
+        .map_err(|err| SessionTransportError::new(err.to_string()))?;
+    Ok(SessionPageResponse::new(status, body).with_effective_url(effective_url))
 }
 
 #[async_trait::async_trait]
@@ -535,30 +636,7 @@ impl SessionTransport for ReqwestSessionTransport {
                 return Ok(page.clone());
             }
         }
-        let prepared = self.prepare_request(request).map_err(|err| match err {
-            SessionError::Transport(err) => err,
-            other => SessionTransportError::new(other.to_string()),
-        })?;
-
-        let response = self
-            .client
-            .get(&prepared.url)
-            .timeout(std::time::Duration::from_secs(20))
-            .headers(
-                header_map_from_strings(&prepared.headers)
-                    .map_err(SessionTransportError::invalid_header)?,
-            )
-            .send()
-            .await
-            .map_err(|err| SessionTransportError::new(err.to_string()))?;
-        let status = response.status().as_u16();
-        let effective_url = response.url().as_str().to_string();
-        let body = response
-            .text()
-            .await
-            .map_err(|err| SessionTransportError::new(err.to_string()))?;
-
-        Ok(SessionPageResponse::new(status, body).with_effective_url(effective_url))
+        read_session_page(self.send_get(request).await?).await
     }
 }
 
@@ -590,8 +668,7 @@ impl<T: SessionTransport> OverleafSessionClient<T> {
     }
 
     pub async fn fetch_user_info(&self) -> SessionResult<OverleafUserInfo> {
-        let page = self.fetch_project_page().await?;
-        parse_user_info_from_page(&page).ok_or(SessionError::MissingUserInfo)
+        session_page_identity(&self.get(project_page_request()).await?)
     }
 
     pub async fn fetch_subscription_status(&self) -> SessionResult<SubscriptionStatus> {
@@ -736,6 +813,27 @@ pub fn settings_page_request() -> SessionPageRequest {
     SessionPageRequest {
         path: "/user/settings".to_string(),
     }
+}
+
+fn session_page_identity(response: &SessionPageResponse) -> SessionResult<OverleafUserInfo> {
+    ensure_session_success(response.status, &response.body)?;
+    if let Some(url) = &response.effective_url {
+        let path = url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('/');
+        if path == "https://www.overleaf.com/login" {
+            return Err(SessionError::MissingUserInfo);
+        }
+        // 网关或维护页也可能返回 200，不能据此触发密码恢复。
+        if path != "https://www.overleaf.com/project" {
+            return Err(SessionTransportError::new("登录身份页跳转异常").into());
+        }
+        return parse_user_info_from_page(&response.body)
+            .ok_or_else(|| SessionTransportError::new("暂时无法识别登录身份").into());
+    }
+    parse_user_info_from_page(&response.body).ok_or(SessionError::MissingUserInfo)
 }
 
 pub fn parse_user_info_from_page(page_html: &str) -> Option<OverleafUserInfo> {

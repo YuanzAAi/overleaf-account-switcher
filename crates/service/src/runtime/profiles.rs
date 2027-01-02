@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
 
-use overleaf_api::session::{
-    OverleafSessionClient, OverleafUserInfo, ReqwestSessionTransport, SessionError,
-};
+use overleaf_api::session::{OverleafUserInfo, ReqwestSessionTransport, SessionError};
 use overleaf_browser::{ExtensionBridgeSession, OVERLEAF_SESSION_COOKIE_NAME};
 use overleaf_storage::{AccountStore, AccountsDocument};
 use serde::Serialize;
 
+use crate::account_session::AccountSessionSnapshot;
 use crate::{AccountSwitchCommandExecutor, AccountSwitchExecutionError};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -36,6 +35,13 @@ pub trait BrowserProfileSessionInspector {
         &self,
         cookies: &BTreeMap<String, String>,
     ) -> Result<OverleafUserInfo, BrowserProfileAccountError>;
+
+    async fn inspect_session(
+        &self,
+        cookies: &BTreeMap<String, String>,
+    ) -> Result<(OverleafUserInfo, Option<i64>), BrowserProfileAccountError> {
+        Ok((self.fetch_user_info(cookies).await?, None))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -47,11 +53,19 @@ impl BrowserProfileSessionInspector for ReqwestBrowserProfileSessionInspector {
         &self,
         cookies: &BTreeMap<String, String>,
     ) -> Result<OverleafUserInfo, BrowserProfileAccountError> {
-        let client = OverleafSessionClient::new(ReqwestSessionTransport::new(cookies.clone()));
-        client
+        self.inspect_session(cookies).await.map(|(user, _)| user)
+    }
+
+    async fn inspect_session(
+        &self,
+        cookies: &BTreeMap<String, String>,
+    ) -> Result<(OverleafUserInfo, Option<i64>), BrowserProfileAccountError> {
+        let mut transport = ReqwestSessionTransport::new(cookies.clone());
+        let user = transport
             .fetch_user_info()
             .await
-            .map_err(browser_profile_session_error)
+            .map_err(browser_profile_session_error)?;
+        Ok((user, transport.session_expiry()))
     }
 }
 
@@ -73,6 +87,19 @@ pub async fn detect_browser_profile_account(
     executor: &(dyn AccountSwitchCommandExecutor + Send + Sync),
     inspector: &(dyn BrowserProfileSessionInspector + Send + Sync),
 ) -> Result<BrowserProfileAccountReport, BrowserProfileAccountError> {
+    inspect_browser_profile_account(document, executor, inspector)
+        .await
+        .map(|(report, _)| report)
+}
+
+pub(crate) async fn inspect_browser_profile_account(
+    document: &AccountsDocument,
+    executor: &(dyn AccountSwitchCommandExecutor + Send + Sync),
+    inspector: &(dyn BrowserProfileSessionInspector + Send + Sync),
+) -> Result<
+    (BrowserProfileAccountReport, Option<(AccountSessionSnapshot, i64)>),
+    BrowserProfileAccountError,
+> {
     let mut bridge = ExtensionBridgeSession::new();
     let command = bridge.issue_get_cookie(OVERLEAF_SESSION_COOKIE_NAME);
     let response = executor
@@ -97,21 +124,29 @@ pub async fn detect_browser_profile_account(
         .ok_or(BrowserProfileAccountError::MissingSessionCookie)?;
 
     let cookies = BTreeMap::from([(OVERLEAF_SESSION_COOKIE_NAME.to_string(), cookie.value)]);
-    let user_info = inspector.fetch_user_info(&cookies).await?;
+    let (user_info, expiry) = inspector.inspect_session(&cookies).await?;
     let saved_alias = user_info
         .email
         .as_deref()
         .and_then(|email| document.duplicate_alias_by_email(email))
         .map(str::to_owned);
 
-    Ok(BrowserProfileAccountReport {
+    let renewal = expiry.and_then(|expiry| {
+        let record = document.accounts.get(saved_alias.as_deref()?)?;
+        if record.user_id.is_some() && record.user_id != user_info.user_id {
+            return None;
+        }
+        Some((AccountSessionSnapshot::from_cookies(record, cookies), expiry))
+    });
+    let report = BrowserProfileAccountReport {
         cookie_present: true,
         email: user_info.email,
         user_id: user_info.user_id,
         saved_account_known: saved_alias.is_some(),
         saved_alias,
         cookie_expiry: cookie.expiration_date,
-    })
+    };
+    Ok((report, renewal))
 }
 
 fn browser_profile_extension_error(

@@ -28,7 +28,7 @@ import {
   setupSidebarToggle,
   setupUiTheme,
   submitAccountDeleteModal,
-  syncToolbarMigrationOption,
+  setSwitchMigration,
   toggleUiTheme,
 } from "./workspace.js";
 import { checkServiceHealth, detectBrowserAccount, refresh, startServiceHealthMonitor } from "./sync.js";
@@ -308,7 +308,10 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("account-sort").addEventListener("change", handleAccountSortChange);
   document.getElementById("account-view-cards")?.addEventListener("click", () => setAccountView("cards"));
   document.getElementById("account-view-table")?.addEventListener("click", () => setAccountView("table"));
-  document.getElementById("account-toolbar-migrate").addEventListener("change", syncToolbarMigrationOption);
+  for (const id of ["account-toolbar-migrate", "switch-migrate"]) {
+    const input = document.getElementById(id);
+    input.addEventListener("change", () => setSwitchMigration(input.checked));
+  }
   document.getElementById("account-toolbar-refresh").addEventListener("click", refreshAccountWorkbench);
   document.getElementById("account-toolbar-delete").addEventListener("click", () => openAccountDeleteFlow());
   document.getElementById("account-workbench-close").addEventListener("click", closeAccountWorkbench);

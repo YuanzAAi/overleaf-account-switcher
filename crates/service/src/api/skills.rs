@@ -466,6 +466,14 @@ fn redact_url_credentials(message: &str) -> String {
     result
 }
 
+fn state_path(agent: SkillAgent) -> io::Result<PathBuf> {
+    let dir = match env::var_os("OVERLEAF_SKILL_STATE_DIR").filter(|value| !value.is_empty()) {
+        Some(path) => user_path(PathBuf::from(path)),
+        None => agent.directory("overleaf-skills"),
+    }?;
+    Ok(dir.join("state.json"))
+}
+
 fn write_state(path: &Path, session: &str, token: &str) -> io::Result<()> {
     // 同一份 JSON 原子替换，不能分别更新 Cookie 与 Git token。
     overleaf_storage::save_json_atomic(path, &json!({ "session": session, "git_token": token }))
@@ -505,39 +513,107 @@ pub(super) fn finish_switch(
     result
 }
 
-fn sync_account(state: &ApiState, alias: &str) -> serde_json::Value {
-    let result = (|| {
-        let document = load_accounts(state).map_err(|_| "无法读取账号库")?;
-        let session = account_secret_for_copy_with_backend(
-            &document,
-            alias,
-            AccountSecretField::Cookie,
-            state.secret_backend.as_ref(),
-        )
-        .map_err(|_| "缺少可读取的 Cookie")?;
-        let token = account_secret_for_copy_with_backend(
-            &document,
-            alias,
-            AccountSecretField::GitToken,
-            state.secret_backend.as_ref(),
-        )
-        .map_err(|_| "缺少可读取的 Git token")?;
-        if session.trim().is_empty() || token.trim().is_empty() {
-            return Err("Cookie 或 Git token 为空");
+fn credentials(
+    state: &ApiState,
+    document: &AccountsDocument,
+    alias: &str,
+) -> Result<(String, String), &'static str> {
+    let read = |field| {
+        account_secret_for_copy_with_backend(document, alias, field, state.secret_backend.as_ref())
+    };
+    let session = read(AccountSecretField::Cookie).map_err(|_| "缺少可读取的 Cookie")?;
+    let token = read(AccountSecretField::GitToken).map_err(|_| "缺少可读取的 Git token")?;
+    if session.trim().is_empty() || token.trim().is_empty() {
+        return Err("Cookie 或 Git token 为空");
+    }
+    Ok((session, token))
+}
+
+pub(super) struct SkillSession {
+    alias: String,
+    session: SecretText,
+    token: SecretText,
+}
+
+impl SkillSession {
+    pub(super) fn capture(
+        state: &ApiState,
+        document: &AccountsDocument,
+        aliases: &[String],
+    ) -> Option<Self> {
+        let [alias] = aliases else { return None };
+        let (session, token) = credentials(state, document, alias).ok()?;
+        Some(Self {
+            alias: alias.clone(),
+            session: SecretText::new(session),
+            token: SecretText::new(token),
+        })
+    }
+
+    pub(super) fn refresh(
+        self,
+        state: &mut ApiState,
+        task_id: Option<&str>,
+        report: &CredentialBatchReport,
+    ) {
+        let [item] = report.items.as_slice() else {
+            return;
+        };
+        if item.status != CredentialBatchItemStatus::Updated || item.alias != self.alias {
+            return;
         }
-        Ok((session, token))
-    })();
+        let Ok(document) = load_accounts(state) else {
+            return;
+        };
+        let Ok((session, token)) = credentials(state, &document, &self.alias) else {
+            return;
+        };
+        if session == self.session.expose() || token != self.token.expose() {
+            return;
+        }
+        // 与换号共用 API 状态锁。仅续写仍绑定原凭据对的安装，不创建新绑定。
+        let mut visited = BTreeSet::new();
+        for install in installations(state).into_iter().filter(|item| item.installed) {
+            let Ok(path) = state_path(install.agent) else {
+                continue;
+            };
+            if !visited.insert(path.clone()) || path.is_symlink() || !path.is_file() {
+                continue;
+            }
+            let Some(mut saved) = fs::read(&path)
+                .ok()
+                .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
+            else {
+                continue;
+            };
+            if saved["session"].as_str() != Some(self.session.expose())
+                || saved["git_token"].as_str() != Some(self.token.expose())
+            {
+                continue;
+            }
+            saved["session"] = json!(session);
+            if overleaf_storage::save_json_atomic(&path, &saved).is_err() {
+                append_optional_task_log(
+                    state,
+                    task_id,
+                    TaskLogLevel::Warning,
+                    format!("{} skills 登录状态未更新", install.agent.name()),
+                );
+            }
+        }
+    }
+}
+
+fn sync_account(state: &ApiState, alias: &str) -> serde_json::Value {
+    let result = load_accounts(state)
+        .map_err(|_| "无法读取账号库")
+        .and_then(|document| credentials(state, &document, alias));
     let mut items = Vec::new();
     match result {
         Ok((session, token)) => {
             for install in installations(state).into_iter().filter(|item| item.installed) {
-                let directory =
-                    match env::var_os("OVERLEAF_SKILL_STATE_DIR").filter(|value| !value.is_empty()) {
-                        Some(path) => user_path(PathBuf::from(path)),
-                        None => install.agent.directory("overleaf-skills"),
-                    };
-                let saved = directory
-                    .and_then(|dir| write_state(&dir.join("state.json"), &session, &token));
+                let saved = state_path(install.agent)
+                    .and_then(|path| write_state(&path, &session, &token));
                 let message = match &saved {
                     Ok(()) => format!("{} skills 账号已同步", install.agent.name()),
                     Err(error) => format!("{} skills 账号未同步：{error}", install.agent.name()),

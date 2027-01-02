@@ -1,5 +1,5 @@
 use super::*;
-use crate::account_session::AccountSessionSnapshot;
+use crate::account_session::{AccountSessionSnapshot, check_session_identity};
 use crate::runtime::telemetry::Reporter;
 
 pub(super) fn queue_credential_add_browser_session_response(
@@ -585,38 +585,42 @@ impl CredentialBrowserPlan {
 
 fn credential_browser_batch_item_from_report(
     report: CredentialLoginReport,
-) -> (CredentialBatchItem, bool, Option<String>) {
-    let failure_message = credential_report_failure_message(&report);
-    let status = if failure_message.is_some() {
-        CredentialBatchItemStatus::Failed
-    } else {
-        match report.status {
-            crate::CredentialLoginStatus::Imported => CredentialBatchItemStatus::Imported,
-            crate::CredentialLoginStatus::SkippedDuplicateEmail => {
-                CredentialBatchItemStatus::SkippedDuplicateEmail
-            }
-            crate::CredentialLoginStatus::UpdatedExisting => CredentialBatchItemStatus::Updated,
+) -> CredentialBatchItem {
+    let status = match report.status {
+        crate::CredentialLoginStatus::Imported => CredentialBatchItemStatus::Imported,
+        crate::CredentialLoginStatus::SkippedDuplicateEmail => {
+            CredentialBatchItemStatus::SkippedDuplicateEmail
         }
+        crate::CredentialLoginStatus::UpdatedExisting => CredentialBatchItemStatus::Updated,
     };
-    (
-        CredentialBatchItem {
-            alias: report.alias.clone(),
-            email: report.email.clone(),
-            status,
-            existing_alias: report.existing_alias.clone(),
-            report: Some(report),
-            error: failure_message.clone(),
-        },
-        failure_message.is_none(),
-        failure_message,
-    )
+    CredentialBatchItem {
+        alias: report.alias.clone(),
+        email: report.email.clone(),
+        status,
+        existing_alias: report.existing_alias.clone(),
+        report: Some(report),
+        error: None,
+    }
 }
 
 pub(super) fn classify_credential_batch_item(
     batch: &mut CredentialBatchReport,
     report: CredentialLoginReport,
-) -> (CredentialBatchItem, bool, Option<String>) {
-    let (item, completed, failure_message) = credential_browser_batch_item_from_report(report);
+    progress: Option<&mut CredentialTaskProgress<'_>>,
+    index: usize,
+    message: &str,
+) -> CredentialBatchItem {
+    if let Some(progress) = progress {
+        let (level, detail) = if report.metadata_status
+            == crate::CredentialMetadataStatus::FailedButAccountSaved
+        {
+            (TaskLogLevel::Warning, "已保存登录凭据，订阅状态暂未更新")
+        } else {
+            (TaskLogLevel::Info, message)
+        };
+        progress.finished(index, &report.alias, level, detail);
+    }
+    let item = credential_browser_batch_item_from_report(report);
     match item.status {
         CredentialBatchItemStatus::Imported => batch.imported_count += 1,
         CredentialBatchItemStatus::Updated => batch.updated_count += 1,
@@ -625,7 +629,7 @@ pub(super) fn classify_credential_batch_item(
         }
         CredentialBatchItemStatus::Failed => batch.failed_count += 1,
     }
-    (item, completed, failure_message)
+    item
 }
 
 enum CredentialBrowserCommitReport {
@@ -646,6 +650,7 @@ pub(super) enum CredentialBrowserBatchItem {
 
 pub(super) enum CredentialBrowserBatchCompletion {
     Standard,
+    RefreshSkills(skills::SkillSession),
     ImportPostActions(Box<AccountImportPostActionBatchContext>),
     CredentialRefresh(CredentialRefreshContinuation),
 }
@@ -881,7 +886,6 @@ fn validate_saved_account_cookie(
     document: &AccountsDocument,
     alias: &str,
     email: Option<&str>,
-    now_unix: i64,
     runtime: &tokio::runtime::Runtime,
     validator: &(dyn AccountSessionIdentityValidator + Send + Sync),
     backend: &(dyn SecretBackend + Send + Sync),
@@ -889,13 +893,6 @@ fn validate_saved_account_cookie(
     let Some(record) = document.accounts.get(alias) else {
         return SavedCookieValidation::Failed(format!("account alias not found: {alias}"));
     };
-
-    if record
-        .cookie_expiry
-        .is_some_and(|expiry| expiry <= now_unix as f64)
-    {
-        return SavedCookieValidation::Recover("已保存 Cookie 已过期".to_string());
-    }
 
     let cookies = match resolve_account_cookies_for_recovery(record, alias, backend) {
         Ok(cookies) => cookies,
@@ -1266,9 +1263,7 @@ impl CredentialBrowserItemJob {
         if browser_task_cancel_requested(shared_state, &self.task_id) {
             return None;
         }
-        if snapshot
-            .cookies()
-            .and_then(|cookies| cookies.get(overleaf_api::OVERLEAF_SESSION_COOKIE))
+        if snapshot.session_cookie()
             != transport
                 .cookies()
                 .get(overleaf_api::OVERLEAF_SESSION_COOKIE)
@@ -1387,9 +1382,7 @@ impl CredentialBrowserItemJob {
         } else {
             snapshot
         };
-        if snapshot
-            .cookies()
-            .and_then(|cookies| cookies.get(overleaf_api::OVERLEAF_SESSION_COOKIE))
+        if snapshot.session_cookie()
             != transport
                 .cookies()
                 .get(overleaf_api::OVERLEAF_SESSION_COOKIE)
@@ -1580,35 +1573,38 @@ impl CredentialBrowserItemJob {
             )
         {
             let original = original.as_ref()?;
-            if let Some(cookies) = original.cookies().cloned() {
-                let mut transport = ReqwestSessionTransport::new(cookies);
-                self.update_trace(|trace| trace.execution = "protocol");
-                let identity = runtime.block_on(transport.fetch_user_info()).ok();
-                let expected = self.plan.email().map(str::trim);
-                if browser_task_cancel_requested(shared_state, &self.task_id) {
-                    return None;
+            let alias = self.plan.alias();
+            let expected = self.plan.email();
+            let session = original.cookies().and_then(|cookies| {
+                if !cookies.contains_key(overleaf_api::OVERLEAF_SESSION_COOKIE) {
+                    return Err(AccountSessionError::MissingCookies { alias: alias.into() });
                 }
-                if identity
-                    .as_ref()
-                    .and_then(|info| info.email.as_deref())
-                    .zip(expected)
-                    .is_some_and(|(actual, expected)| actual.eq_ignore_ascii_case(expected))
-                {
-                    if matches!(self.plan, CredentialBrowserPlan::PasswordChange(_)) {
-                        return self.try_protocol_password_change(
-                            shared_state,
-                            &runtime,
-                            &transport,
-                            None,
-                            original,
-                        );
-                    }
-                    return self.try_protocol_git_token(
+                let mut transport = ReqwestSessionTransport::new(cookies.clone());
+                self.update_trace(|trace| trace.execution = "protocol");
+                let user = runtime
+                    .block_on(transport.fetch_user_info())
+                    .map_err(|error| AccountSessionError::from_identity_session(alias, error))?;
+                check_session_identity(alias, expected, original.record().user_id.as_deref(), &user)?;
+                Ok(transport)
+            });
+            if browser_task_cancel_requested(shared_state, &self.task_id) {
+                return None;
+            }
+            match session {
+                Err(error) if error.requires_cookie_recovery() => {}
+                Err(error) => return Some(Err(account_session_error_message(&error))),
+                Ok(_) if expected.is_none() => return None,
+                Ok(transport) if matches!(self.plan, CredentialBrowserPlan::PasswordChange(_)) => {
+                    return self.try_protocol_password_change(
                         shared_state,
                         &runtime,
                         &transport,
+                        None,
                         original,
                     );
+                }
+                Ok(transport) => {
+                    return self.try_protocol_git_token(shared_state, &runtime, &transport, original);
                 }
             }
         }
@@ -1683,10 +1679,7 @@ impl CredentialBrowserItemJob {
                 | CredentialBrowserPlan::GitToken(_)
                 | CredentialBrowserPlan::BrowserLogin(_)
         ) {
-            let report = self.save_login(runtime, login.clone(), None, expected_session)?;
-            if let Some(error) = credential_report_failure_message(&report) {
-                return Err(error);
-            }
+            self.save_login(runtime, login.clone(), None, expected_session)?;
         }
         match &self.plan {
             CredentialBrowserPlan::Add(_) | CredentialBrowserPlan::Refresh(_) => self
@@ -1712,9 +1705,7 @@ impl CredentialBrowserItemJob {
                     return Err("用户取消".to_string());
                 }
                 let saved_session = self.capture_account_session()?;
-                if saved_session
-                    .cookies()
-                    .and_then(|cookies| cookies.get(overleaf_api::OVERLEAF_SESSION_COOKIE))
+                if saved_session.session_cookie()
                     != transport
                         .cookies()
                         .get(overleaf_api::OVERLEAF_SESSION_COOKIE)
@@ -2233,7 +2224,6 @@ impl CredentialBrowserItemJob {
             &document,
             &plan.alias,
             plan.email.as_deref(),
-            self.now_unix,
             &runtime,
             self.session_identity_validator.as_ref(),
             self.secret_backend.as_ref(),
@@ -2307,7 +2297,6 @@ impl CredentialBrowserItemJob {
             &document,
             &plan.alias,
             plan.email.as_deref(),
-            self.now_unix,
             runtime,
             self.session_identity_validator.as_ref(),
             self.secret_backend.as_ref(),
@@ -2506,14 +2495,9 @@ impl CredentialBrowserItemJob {
         item_report: CredentialBrowserCommitReport,
     ) {
         let (item, completed, failure_message) = match item_report {
-            CredentialBrowserCommitReport::Credential(item_report) => {
-                let (item, completed, failure_message) =
-                    credential_browser_batch_item_from_report(item_report);
-                (
-                    CredentialBrowserBatchItem::Credential(item),
-                    completed,
-                    failure_message,
-                )
+            CredentialBrowserCommitReport::Credential(report) => {
+                let item = credential_browser_batch_item_from_report(report);
+                (CredentialBrowserBatchItem::Credential(item), true, None)
             }
             CredentialBrowserCommitReport::PasswordChange(item_report) => {
                 let completed = item_report.password_updated;
@@ -2572,13 +2556,10 @@ impl CredentialBrowserItemJob {
             }
         };
         let outcome = match &item {
-            CredentialBrowserBatchItem::Credential(item) => match item.status {
-                CredentialBatchItemStatus::Imported | CredentialBatchItemStatus::Updated => {
-                    "completed"
-                }
-                CredentialBatchItemStatus::SkippedDuplicateEmail => "skipped",
-                // 凭据已保存，仅账号信息未完整刷新。
-                CredentialBatchItemStatus::Failed => "partial",
+            CredentialBrowserBatchItem::Credential(item) => match item.report.as_ref() {
+                _ if item.status == CredentialBatchItemStatus::SkippedDuplicateEmail => "skipped",
+                Some(report) if report.metadata_status == crate::CredentialMetadataStatus::FailedButAccountSaved => "partial",
+                _ => "completed",
             },
             CredentialBrowserBatchItem::GitToken(item) if item.skipped => "skipped",
             _ if completed => "completed",
@@ -2594,11 +2575,15 @@ impl CredentialBrowserItemJob {
                 self.operation.terminal_item_message(),
             );
             if let Ok(mut state) = shared_state.lock() {
-                let _ = state.tasks.append_log(
-                    &self.task_id,
-                    TaskLogLevel::Info,
-                    self.operation.success_message(self.plan.alias()),
-                );
+                let (level, message) = if outcome == "partial" {
+                    (
+                        TaskLogLevel::Warning,
+                        format!("{} 登录凭据已保存，订阅状态暂未更新", self.plan.alias()),
+                    )
+                } else {
+                    (TaskLogLevel::Info, self.operation.success_message(self.plan.alias()))
+                };
+                let _ = state.tasks.append_log(&self.task_id, level, message);
             }
         } else {
             let message = failure_message
@@ -2976,7 +2961,7 @@ fn finish_credential_browser_batch_if_terminal(
                 "任务已取消，浏览器会话已清理",
             );
         } else {
-            match completion {
+            let linked = match completion {
                 CredentialBrowserBatchCompletion::ImportPostActions(context) => {
                     finish_import_post_action_browser_batch(
                         &mut state, task_id, *context, operation, items,
@@ -2996,11 +2981,15 @@ fn finish_credential_browser_batch_if_terminal(
                     spawn_follow_up_jobs(shared_state, task_id, follow_up_jobs);
                     return;
                 }
-                CredentialBrowserBatchCompletion::Standard => {}
-            }
+                CredentialBrowserBatchCompletion::RefreshSkills(linked) => Some(linked),
+                CredentialBrowserBatchCompletion::Standard => None,
+            };
             match operation {
                 CredentialBrowserOperation::Add | CredentialBrowserOperation::Refresh => {
                     let report = credential_batch_report_from_browser_items(items);
+                    if let Some(linked) = linked {
+                        linked.refresh(&mut state, Some(task_id), &report);
+                    }
                     finish_credential_batch_task(
                         &mut state,
                         Some(task_id),

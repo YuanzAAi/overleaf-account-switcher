@@ -73,8 +73,8 @@ import {
   closeAccountWorkbench,
   currentAccountAssistMode,
   openAccountTool,
-  renderAccountWorkbenchHeader,
   setActivePage,
+  setSwitchMigration,
 } from "./workspace.js";
 import { resetRegistrationForm, setRegistrationStatus, syncRegistrationConcurrency, syncRegistrationFormLock, syncRegistrationSource } from "./registration.js";
 import { statusText } from "./format.js";
@@ -176,21 +176,21 @@ export async function refresh({ detectBrowser = true, refreshSubscriptions = fal
     syncCurrentAddressDisplay(currentAddress);
     document.getElementById("last-updated").textContent = new Date().toLocaleString();
     refreshWillDetect = false;
-    if (detectBrowser) {
-      await detectCurrentBrowserAccount({ silent: true });
+    const browser = detectBrowser ? await detectCurrentBrowserAccount({ silent: true }) : null;
+    const saved = browser?.saved_alias && state.accounts.find((account) => account.alias === browser.saved_alias);
+    const aliases = refreshSubscriptions
+      ? state.accounts.filter((account) => account.cookie?.present).map((account) => account.alias).join(",") : "";
+    if (aliases) {
+      await postTaskResult(endpoints.refreshSubscriptions, { aliases, task_id: makeTaskId("subscription-refresh", aliases) }, { focusTask });
     }
-    if (refreshSubscriptions) {
-      const aliases = state.accounts.filter((account) => account.cookie?.present).map((account) => account.alias).join(",");
-      if (aliases) {
-        await postTaskResult(endpoints.refreshSubscriptions, { aliases, task_id: makeTaskId("subscription-refresh", aliases) }, { focusTask });
-        const subscriptionRevision = browserRevision;
-        [state.accounts, state.dashboard] = await Promise.all([
-          fetchJson(browserEndpoint(endpoints.accounts)), fetchJson(browserEndpoint(endpoints.dashboard)),
-        ]);
-        if (subscriptionRevision !== browserRevision) applyBrowserIdentity();
-        renderAccounts(state.accounts);
-        renderDashboard(state.dashboard, state.taskSummary);
-      }
+    if (aliases || (saved?.cookie?.present && browser.cookie_expiry && Math.trunc(browser.cookie_expiry) !== saved.cookie.expiry)) {
+      const subscriptionRevision = browserRevision;
+      [state.accounts, state.dashboard] = await Promise.all([
+        fetchJson(browserEndpoint(endpoints.accounts)), fetchJson(browserEndpoint(endpoints.dashboard)),
+      ]);
+      if (subscriptionRevision !== browserRevision) applyBrowserIdentity();
+      renderAccounts(state.accounts);
+      renderDashboard(state.dashboard, state.taskSummary);
     }
   } catch (error) {
     renderError(error);
@@ -1035,19 +1035,8 @@ function renderProfileControls() {
 export async function refreshBrowserTarget(detect = true) {
   state.browserTargetRevision++;
   closeMigrationSelection();
-  const incognito = selectedExtensionClient()?.incognito;
-  for (const id of ["account-toolbar-migrate", "switch-migrate"]) {
-    const input = document.getElementById(id);
-    if (incognito) {
-      input.dataset.regular ??= String(input.checked);
-      input.checked = false;
-    } else if (input.hasAttribute("data-regular")) {
-      input.checked = input.dataset.regular === "true";
-      delete input.dataset.regular;
-    }
-  }
+  setSwitchMigration(false);
   renderSwitchScope();
-  renderAccountWorkbenchHeader();
   state.browserCurrentAccount = null;
   state.browserCurrentAccountError = "";
   document.getElementById("browser-account-status").textContent = "";

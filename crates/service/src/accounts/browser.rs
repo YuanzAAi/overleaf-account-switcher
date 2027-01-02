@@ -10,7 +10,6 @@ use serde::Serialize;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::account_credentials::{
-    credential_report_failure_message,
     refresh_account_cookie_from_login_result_in_store_with_backend, AccountCredentialError,
     AccountSessionMetadataRefresher,
 };
@@ -229,7 +228,7 @@ async fn persist_recovered_browser_login(
     now_unix: i64,
     backend: &(dyn SecretBackend + Send + Sync),
 ) -> Result<(), BrowserAutoLoginError> {
-    let report = refresh_account_cookie_from_login_result_in_store_with_backend(
+    refresh_account_cookie_from_login_result_in_store_with_backend(
         store,
         alias,
         SecretText::new(password),
@@ -240,9 +239,6 @@ async fn persist_recovered_browser_login(
     )
     .await
     .map_err(|error| BrowserAutoLoginError::from_credential_refresh(alias, error))?;
-    if let Some(message) = credential_report_failure_message(&report) {
-        return Err(BrowserAutoLoginError::Browser { message });
-    }
     Ok(())
 }
 

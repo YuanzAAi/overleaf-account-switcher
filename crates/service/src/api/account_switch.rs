@@ -595,6 +595,9 @@ fn finish_account_switch_attempt(
             let Some(task_id) = task_id else {
                 return account_switch_execution_error_response(error);
             };
+            // 扩展命令在迁移核验后执行。此时恢复 Cookie 只需继续换号。
+            let migration_pending = migrate_projects
+                && !matches!(error, AccountSwitchExecutionError::CommandFailed { .. });
             let _ = state.tasks.append_log(
                 task_id,
                 TaskLogLevel::Warning,
@@ -607,7 +610,7 @@ fn finish_account_switch_attempt(
                 state,
                 task_id,
                 alias,
-                migrate_projects,
+                migration_pending,
                 now_unix,
             )
         }
@@ -690,11 +693,7 @@ fn start_account_switch_recovery_response(
             state.secret_backend.as_ref(),
         ),
     ) {
-        Ok(Ok(report)) => {
-            if let Some(message) = credential_report_failure_message(&report) {
-                fail_tracked_task(state, Some(task_id), message.clone());
-                return json_response(400, &ApiErrorBody { error: message });
-            }
+        Ok(Ok(_)) => {
             let _ = state.tasks.append_log(
                 task_id,
                 TaskLogLevel::Info,

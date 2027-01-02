@@ -580,8 +580,11 @@ fn finish_completed_account_import_post_action_task(
     seed: AccountImportPostActionSeed,
     session_refresh: Option<AccountSessionRefreshBatchReport>,
     git_token_generation: Option<AccountGitTokenRefreshBatchReport>,
-    post_action_errors: Vec<AccountImportPostActionError>,
+    mut post_action_errors: Vec<AccountImportPostActionError>,
 ) -> CompletedAccountImportPostActionReport {
+    if let Some(report) = session_refresh.as_ref() {
+        append_failed_session_refresh_post_action_errors(&mut post_action_errors, report);
+    }
     let report = build_completed_account_import_post_action_report(
         seed,
         session_refresh,
@@ -781,6 +784,7 @@ fn prepare_import_post_action_batch_context(
     };
     let mut retry_session_aliases = BTreeSet::new();
     let mut initial_session_refresh = None;
+    let mut post_action_errors = Vec::new();
 
     if options.refresh_session_metadata && !session_aliases.is_empty() {
         append_optional_task_log(
@@ -797,37 +801,36 @@ fn prepare_import_post_action_batch_context(
             &session_aliases,
             now_unix,
             state.secret_backend.as_ref(),
-        )) {
-            Ok(Ok(report)) => {
+        ))
+        .map_err(|response| response.body)
+        .and_then(|result| result.map_err(|error| account_session_error_message(&error)))
+        {
+            Ok(report) => {
                 append_session_refresh_batch_logs(state, Some(task_id), &report, "导入后状态刷新");
                 retry_session_aliases.extend(
                     report
                         .items
                         .iter()
-                        .filter(|item| !item.refreshed)
+                        .filter(|item| {
+                            item.error
+                                .as_ref()
+                                .is_some_and(AccountSessionError::requires_cookie_recovery)
+                        })
                         .map(|item| item.alias.clone()),
                 );
                 initial_session_refresh = Some(report);
             }
-            Ok(Err(error)) => {
-                let message = account_session_error_message(&error);
+            Err(message) => {
                 append_optional_task_log(
                     state,
                     Some(task_id),
                     TaskLogLevel::Warning,
-                    format!("导入后状态刷新失败，将转账号密码恢复：{message}"),
+                    format!("导入后状态刷新失败：{message}"),
                 );
-                retry_session_aliases.extend(session_aliases);
-            }
-            Err(response) => {
-                let message = response.body.clone();
-                append_optional_task_log(
-                    state,
-                    Some(task_id),
-                    TaskLogLevel::Warning,
-                    format!("导入后状态刷新失败，将转账号密码恢复：{message}"),
-                );
-                retry_session_aliases.extend(session_aliases);
+                post_action_errors.push(account_import_post_action_error(
+                    AccountImportPostAction::RefreshSessionMetadata,
+                    message,
+                ));
             }
         }
     } else if options.refresh_session_metadata {
@@ -847,7 +850,7 @@ fn prepare_import_post_action_batch_context(
         initial_session_refresh,
         session_retry_report: None,
         git_token_generation: None,
-        post_action_errors: Vec::new(),
+        post_action_errors,
         now_unix,
     };
 
@@ -1231,9 +1234,6 @@ pub(super) fn finish_import_post_action_browser_batch(
         context.initial_session_refresh,
         context.session_retry_report,
     );
-    if let Some(report) = session_refresh.as_ref() {
-        append_failed_session_refresh_post_action_errors(&mut context.post_action_errors, report);
-    }
     let _ = finish_completed_account_import_post_action_task(
         state,
         task_id,

@@ -22,6 +22,7 @@ import {
   accountAssistStatusForMode,
   passwordToolConfig,
   setPasswordToolStatus,
+  setSwitchMigration,
   splitAliasText,
 } from "../workspace.js";
 import {
@@ -1163,16 +1164,27 @@ export async function retryTask(button) {
   if (requiresConfirmation) {
     const revision = state.browserTargetRevision;
     const switching = descriptor.operation_kind === "account_switch_execute";
+    const points = [];
+    let requiredCheck = "";
+    if (switching) {
+      setSwitchMigration(false);
+      const count = descriptor.payload?.project_ids?.length;
+      if (descriptor.payload?.migrate_projects && count !== 0) {
+        points.push("请先核对目标账号中已迁移的项目。仅换号可取消后从账号卡片发起。");
+        requiredCheck = count ? `再次迁移上次选择的 ${count} 个项目` : "再次迁移全部工作区项目";
+      }
+    } else {
+      points.push(`任务 ID：${taskId}`, "重试前请确认当前账号选择和浏览器状态符合预期。");
+    }
     const confirmed = await showConfirmDialog({
       eyebrow: "任务重试",
       title: "确认重试任务",
       message: switching
         ? `在原 Chrome 档案中重新切换到 ${descriptor.aliases[0]}？`
         : "这个任务的重试可能会打开浏览器窗口、刷新 Cookie 或生成新的 Git 令牌。",
-      points: switching
-        ? (descriptor.payload?.migrate_projects ? ["请先核对目标账号中已迁移的项目。"] : [])
-        : [taskId ? `任务 ID：${taskId}` : "", "重试前请确认当前账号选择和浏览器状态符合预期。"],
-      confirmText: "确认重试",
+      points,
+      requiredCheck,
+      confirmText: requiredCheck ? "确认换号并迁移" : "确认重试",
       tone: "warning",
     });
     if (!confirmed) {

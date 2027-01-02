@@ -254,6 +254,12 @@ where
         value: impl Into<String>,
         expires: Option<f64>,
     ) -> Result<(), CdpSessionError> {
+        // 已通过在线核验的滚动会话可能早已续期，过期时间会让 Chrome 立即删除它。
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64();
+        let expires = expires.filter(|expiry| expiry.is_finite() && *expiry > now);
         let id = self.allocate_id();
         let response = self
             .send(network_set_overleaf_session_cookie_command(

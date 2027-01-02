@@ -15,6 +15,7 @@ import {
   collectPasswordTargetList,
   passwordToolConfig,
   setPasswordToolStatus,
+  setSwitchMigration,
   splitAliasText,
 } from "../workspace.js";
 import {
@@ -63,12 +64,17 @@ export function handleAccountAction(button) {
   return performAccountAction(button.dataset.accountAction, [button.dataset.accountAlias], button, false);
 }
 
-async function switchOptions(alias, migrateProjects) {
+async function switchOptions(alias) {
   const revision = state.browserTargetRevision;
+  const migrateProjects = accountToolbarMigratesProjects();
+  if (migrateProjects) setSwitchMigration(false);
   const client = extensionTarget();
   const selection = migrateProjects ? await selectMigrationProjects(alias) : {};
   if (!selection || revision !== state.browserTargetRevision) return null;
-  return { ...selection, extension_client: client, sync_skills: syncSkillsOnSwitch() };
+  const options = { extension_client: client, sync_skills: syncSkillsOnSwitch() };
+  return selection.project_ids?.length
+    ? { ...options, ...selection, migrate_projects: true }
+    : { ...options, migrate_projects: false };
 }
 
 async function performAccountAction(action, aliases, button, bulk) {
@@ -106,15 +112,19 @@ async function performAccountAction(action, aliases, button, bulk) {
     const payload = { task_id: makeTaskId(action, aliasText) };
     if (action === "switch-plan" || action === "switch-execute") {
       payload.alias = aliasText;
-      payload.migrate_projects = accountToolbarMigratesProjects();
       if (action === "switch-execute") {
-        const options = await switchOptions(aliasText, payload.migrate_projects);
+        const options = await switchOptions(aliasText);
         if (!options) return;
         Object.assign(payload, options);
+      } else {
+        payload.migrate_projects = accountToolbarMigratesProjects();
       }
     } else {
       payload.aliases = aliasText;
-      if (action === "refresh-session") payload.passwords = "";
+      if (action === "refresh-session") {
+        payload.passwords = "";
+        payload.sync_skills = syncSkillsOnSwitch();
+      }
     }
     reportUiOperationStart({
       status, shortMessage: "处理中", scope: descriptor.scope, route: descriptor.endpoint,
@@ -145,8 +155,6 @@ async function performAccountAction(action, aliases, button, bulk) {
 
 export async function planAccountSwitch(event) {
   event.preventDefault();
-  const migrateProjects =
-    document.getElementById("switch-migrate").checked || accountToolbarMigratesProjects();
   const status = document.getElementById("switch-status");
   const submit = document.getElementById("switch-submit");
 
@@ -175,7 +183,7 @@ export async function planAccountSwitch(event) {
     const alias = aliasesFromInputOrSelection("switch-alias", { single: true });
     const report = await postJson(endpoints.switchPlan, {
       alias,
-      migrate_projects: migrateProjects,
+      migrate_projects: accountToolbarMigratesProjects(),
       task_id: makeTaskId("switch-plan", alias),
     });
     reportUiOperationSuccess({
@@ -229,8 +237,6 @@ export async function previewAccountSwitchProjects() {
 
   try {
     const alias = aliasesFromInputOrSelection("switch-alias", { single: true });
-    const migrateCheckbox = document.getElementById("account-toolbar-migrate");
-    if (migrateCheckbox) migrateCheckbox.checked = true;
     const report = await postJson(endpoints.switchProjectPreview, {
       alias,
       extension_client: extensionTarget(),
@@ -302,8 +308,6 @@ export function renderProjectMigrationPreview(report) {
 }
 
 export async function executeAccountSwitch() {
-  const migrateProjects =
-    document.getElementById("switch-migrate").checked || accountToolbarMigratesProjects();
   const status = document.getElementById("switch-status");
   const button = document.getElementById("switch-execute");
   const action = "switch-execute";
@@ -326,7 +330,7 @@ export async function executeAccountSwitch() {
   try {
     const alias = aliasesFromInputOrSelection("switch-alias", { single: true });
     const taskId = makeTaskId(action, alias);
-    const options = await switchOptions(alias, migrateProjects);
+    const options = await switchOptions(alias);
     if (!options) return;
     reportUiOperationStart({
       status, shortMessage: "正在切换", scope: "执行账号换号", route: endpoints.switchExecute,
@@ -335,7 +339,6 @@ export async function executeAccountSwitch() {
     const report = await postJson(endpoints.switchExecute, {
       ...options,
       alias,
-      migrate_projects: migrateProjects,
       task_id: taskId,
     });
     if (isActiveTaskSnapshot(report)) {
@@ -738,7 +741,8 @@ async function submitCredentialAccounts(event, refreshing) {
     }
     const taskId = submittedTaskId;
     const payload = { aliases, passwords, task_id: taskId };
-    if (!refreshing) payload.emails = emails;
+    if (refreshing) payload.sync_skills = syncSkillsOnSwitch();
+    else payload.emails = emails;
     const report = await postJson(route, payload);
     const terminalOptions = { submit, status, modeId, operationTitle, scope, route, requestedCount };
     if (isActiveTaskSnapshot(report)) {

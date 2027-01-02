@@ -282,7 +282,7 @@ export function selectMigrationProjects(target) {
   }
   const source = state.accounts.find(account => account.is_current)?.alias;
   if (!source && state.config?.extension_clients) {
-    showToast({tone:"warning", title:"未检测到迁移来源", message:"请在所选档案中登录已保存的账号并重检，或关闭项目迁移。"});
+    showToast({tone:"warning", title:"未检测到迁移来源", message:"请在所选档案中登录已保存的账号并重检，再勾选迁移项目。"});
     return Promise.resolve(null);
   }
   return new Promise(resolve => {

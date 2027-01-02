@@ -92,6 +92,7 @@ export function renderAccounts(accounts) {
       .join("");
   }
   renderAccountSelectionStatus(visibleAccounts);
+  syncAccountSwitchLabels();
   syncAccountTaskLocks();
 }
 
@@ -689,6 +690,18 @@ export function accountActionButtons(account) {
     .join("");
 }
 
+export function syncAccountSwitchLabels() {
+  const migrate = accountToolbarMigratesProjects();
+  const description = migrate ? "带项目迁移" : "不迁移项目";
+  const ready = extensionTargetReady();
+  document.querySelectorAll('[data-account-action="switch-execute"]').forEach((button) => {
+    const alias = button.dataset.accountAlias;
+    button.dataset.migrateProjects = String(migrate);
+    button.setAttribute("aria-label", `换到 ${alias}，${description}`);
+    button.title = ready ? `换到 ${alias}（${description}）` : profilePlaceholder();
+  });
+}
+
 export function accountCardPrimaryAction(account) {
   if (account.is_current) {
     return `
@@ -703,9 +716,6 @@ export function accountCardPrimaryAction(account) {
     `;
   }
   const unavailable = !extensionTargetReady();
-  const migratesProjects = accountToolbarMigratesProjects();
-  const migrationText = migratesProjects ? "带项目迁移" : "不迁移项目";
-  const title = unavailable ? profilePlaceholder() : `换到 ${account.alias}（${migrationText}）`;
   return `
     <button
       class="ui-btn ui-btn-primary account-primary-switch ${unavailable ? "unavailable" : "ready"}"
@@ -713,10 +723,7 @@ export function accountCardPrimaryAction(account) {
       data-account-action="switch-execute"
       data-account-alias="${escapeHtml(account.alias)}"
       data-power-state="${unavailable ? "unavailable" : "ready"}"
-      data-migrate-projects="${migratesProjects ? "true" : "false"}"
       ${unavailable ? "disabled" : ""}
-      aria-label="换到 ${escapeAttr(account.alias)}，${migrationText}"
-      title="${escapeHtml(title)}"
     >${iconSvg("play")}无感换号</button>
   `;
 }
